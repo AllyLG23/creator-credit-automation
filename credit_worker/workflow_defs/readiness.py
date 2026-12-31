@@ -2,9 +2,13 @@ import os
 from datetime import timedelta
 from typing import Literal
 
-import httpx
 import mistralai.workflows as workflows
 from pydantic import BaseModel
+
+# httpx has import-time side effects that Temporal's workflow sandbox restricts.
+# Only the import is passed through; all network I/O remains inside the activity.
+with workflows.workflow.unsafe.imports_passed_through():
+    import httpx
 
 NOTION_VERSION = "2025-09-03"
 DATA_SOURCES = {
