@@ -177,6 +177,19 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Unresolved", result["notes"])
         self.assertEqual(result["creator_ids"], [])
 
+    async def test_uncertain_contributor_role_is_not_auto_linked(self):
+        work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Educated", "Type": "Book", "Year": "2018", "Creators": []})
+        notion = FakeNotion([work])
+        lookup = matched_result("Orah Danḳner", "Open Library:OL2A")
+        lookup["credits"][0]["auto_link"] = False
+        lookup["credits"][0]["review_reason"] = "Contributor role is uncertain."
+        lookup["partial"] = True
+        processor = CreditProcessor(notion, FakeSources(lookup), dry_run=True)
+        result = await processor.process_page(work["id"], "Works", "event-review-credit")
+        self.assertEqual(result["status"], "Review")
+        self.assertEqual(result["creator_ids"], [])
+        self.assertIn("Contributor role is uncertain", result["notes"])
+
     async def test_unique_external_id_overrides_same_name_duplicate(self):
         first = make_page("22222222-2222-4222-8222-222222222222", "Creators", {"Name": "Ridley Scott", "External IDs": "TMDB:person:1"})
         second = make_page("33333333-3333-4333-8333-333333333333", "Creators", {"Name": "Ridley Scott", "External IDs": "TMDB:person:999"})

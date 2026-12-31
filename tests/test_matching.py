@@ -4,6 +4,7 @@ from credit_worker.matching import (
     chunk_text,
     clean_lookup_title,
     clean_text,
+    creator_hints,
     creator_resolution_decision,
     dedupe_credits,
     description_compatible,
@@ -50,6 +51,12 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(normalize_media_type("Media"), "unknown")
         self.assertEqual(infer_type_from_notes("Also appears as: Oppenheimer (Film)"), "movie")
         self.assertEqual(infer_type_from_notes("I watched a film adaptation"), "unknown")
+
+    def test_explicit_creator_hints(self):
+        self.assertEqual(creator_hints("Also appears as: Educated (Tara Westover)"), ["Tara Westover"])
+        self.assertEqual(creator_hints("Also appears as: Ambiguous desire - Arlo Parks"), ["Arlo Parks"])
+        self.assertEqual(creator_hints("Also appears as: Oppenheimer (Film)"), [])
+        self.assertEqual(creator_hints("I watched a film with Tara Westover"), [])
 
     def test_description_compatibility(self):
         self.assertTrue(description_compatible("1979 science fiction film", "movie"))

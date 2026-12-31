@@ -227,6 +227,28 @@ def infer_type_from_notes(notes: Any) -> str:
     return normalize_media_type(*descriptors) if descriptors else "unknown"
 
 
+def creator_hints(notes: Any) -> list[str]:
+    """Extract only explicit creator hints from curated 'Also appears as' aliases."""
+    text = clean_text(notes)
+    if not text or "also appears as:" not in text.lower():
+        return []
+    alias_text = re.split(r"also appears as:", text, flags=re.I, maxsplit=1)[1]
+    hints = []
+    for alias in re.split(r"[|;]", alias_text):
+        alias = clean_text(alias)
+        parenthetical = re.search(r"\(([^()]+)\)\s*$", alias)
+        if parenthetical:
+            candidate = clean_text(parenthetical.group(1))
+            if normalize_media_type(candidate) == "unknown" and not candidate_year(candidate):
+                hints.append(candidate)
+            continue
+        if " - " in alias:
+            candidate = clean_text(alias.rsplit(" - ", 1)[1])
+            if candidate and normalize_media_type(candidate) == "unknown" and not candidate_year(candidate):
+                hints.append(candidate)
+    return list(dict.fromkeys(hint for hint in hints if hint))
+
+
 def description_compatible(description: Any, media_type: str) -> bool:
     if media_type in {"unknown", "ambiguous", ""}:
         return True
@@ -270,6 +292,8 @@ def normalize_credit(name: Any, roles: list[str] | None = None, external_id: str
         "roles": cleaned_roles or ["Creator"],
         "external_id": clean_text(external_id) or None,
         "additional_external_ids": [],
+        "auto_link": True,
+        "review_reason": "",
     }
 
 
@@ -283,6 +307,8 @@ def dedupe_credits(credits: list[dict], limit: int = 30) -> tuple[list[dict], bo
         normalized["additional_external_ids"] = [
             clean_text(item) for item in (credit.get("additional_external_ids") or []) if clean_text(item)
         ]
+        normalized["auto_link"] = credit.get("auto_link", True) is not False
+        normalized["review_reason"] = clean_text(credit.get("review_reason"))
         if not normalized["name"]:
             continue
         key = normalized["external_id"] or f"name:{normalize_title(normalized['name'])}"
@@ -297,6 +323,9 @@ def dedupe_credits(credits: list[dict], limit: int = 30) -> tuple[list[dict], bo
                 "\n".join(merged[key].get("additional_external_ids") or []),
                 normalized.get("additional_external_ids") or [],
             ).split("\n") if merged[key].get("additional_external_ids") or normalized.get("additional_external_ids") else []
+            merged[key]["auto_link"] = merged[key].get("auto_link", True) and normalized.get("auto_link", True)
+            if normalized.get("review_reason"):
+                merged[key]["review_reason"] = normalized["review_reason"]
     truncated = len(order) > limit
     return [merged[key] for key in order[:limit]], truncated
 

@@ -11,7 +11,7 @@ except ModuleNotFoundError:
     httpx.NetworkError = OSError
     sys.modules["httpx"] = httpx
 
-from credit_worker.sources import SourceClient
+from credit_worker.sources import SourceClient, lookup_result
 
 
 class FakeSourceClient(SourceClient):
@@ -116,6 +116,19 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result["credits"]), 2)
         self.assertTrue(result["partial"])
 
+    async def test_open_library_hint_limits_automatic_links(self):
+        url = "https://openlibrary.org/search.json"
+        client = FakeSourceClient({url: {"docs": [{
+            "key": "/works/OL1W", "title": "Educated", "first_publish_year": 2018,
+            "author_name": ["Tara Westover", "Orah Danḳner"], "author_key": ["OL1A", "OL2A"],
+        }]}})
+        result = await client.lookup_open_library("Educated", "2018", "Also appears as: Educated (Tara Westover)")
+        tara = next(c for c in result["credits"] if c["name"] == "Tara Westover")
+        orah = next(c for c in result["credits"] if c["name"] == "Orah Danḳner")
+        self.assertTrue(tara["auto_link"])
+        self.assertFalse(orah["auto_link"])
+        self.assertTrue(result["partial"])
+
     async def test_musicbrainz_release_group_artist_credit(self):
         url = "https://musicbrainz.org/ws/2/release-group/"
         client = FakeSourceClient({url: {"release-groups": [{
@@ -165,6 +178,18 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["partial"])
         self.assertFalse(any(c["name"] == "Q4" for c in result["credits"]))
         self.assertIn("Q4", result["notes"])
+
+    async def test_source_outage_fallback_is_matched_but_requires_review(self):
+        client = FakeSourceClient({})
+        async def primary():
+            raise RuntimeError("temporary outage")
+        async def fallback():
+            return lookup_result("Wikidata", "matched", matched_title="Test", credits=[])
+        result = await client._with_wikidata_fallback(primary, fallback, "MusicBrainz")
+        self.assertEqual(result["status"], "matched")
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["confidence"], "low")
+        self.assertIn("unavailable", result["notes"])
 
 
 class FakeWikidataClient(FakeSourceClient):

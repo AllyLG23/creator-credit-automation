@@ -231,6 +231,9 @@ class CreditProcessor:
         creator_updates = []
 
         for credit in lookup.get("credits") or []:
+            if credit.get("auto_link") is False:
+                unresolved.append(f"{credit.get('name')}: {credit.get('review_reason') or 'Creator role or identity needs review'}")
+                continue
             credit_ids = [item for item in [credit.get("external_id")] + list(credit.get("additional_external_ids") or []) if item]
             external_matches = [
                 creator for creator in creators

@@ -9,6 +9,7 @@ from .matching import (
     candidate_year,
     clean_lookup_title,
     clean_text,
+    creator_hints,
     dedupe_credits,
     description_compatible,
     infer_type_from_notes,
@@ -172,34 +173,61 @@ class SourceClient:
             )
         try:
             if media_type in {"movie", "tv"}:
-                primary = await self.lookup_tmdb(title, media_type, constraint)
-                if primary["status"] == "no_match":
-                    fallback = await self.lookup_wikidata(title, media_type, constraint)
-                    return self._fallback_result(primary, fallback)
-                return primary
+                return await self._with_wikidata_fallback(
+                    lambda: self.lookup_tmdb(title, media_type, constraint),
+                    lambda: self.lookup_wikidata(title, media_type, constraint), "TMDB",
+                )
             if media_type == "book":
-                primary = await self.lookup_open_library(title, constraint)
-                if primary["status"] == "no_match":
-                    fallback = await self.lookup_wikidata(title, media_type, constraint)
-                    return self._fallback_result(primary, fallback)
-                return primary
+                return await self._with_wikidata_fallback(
+                    lambda: self.lookup_open_library(title, constraint, notes),
+                    lambda: self.lookup_wikidata(title, media_type, constraint), "Open Library",
+                )
             if media_type == "article":
-                primary = await self.lookup_crossref(title, constraint, media_type)
-                if primary["status"] == "no_match":
-                    fallback = await self.lookup_wikidata(title, media_type, constraint)
-                    return self._fallback_result(primary, fallback)
-                return primary
+                return await self._with_wikidata_fallback(
+                    lambda: self.lookup_crossref(title, constraint, media_type),
+                    lambda: self.lookup_wikidata(title, media_type, constraint), "Crossref",
+                )
             if media_type == "music":
-                primary = await self.lookup_musicbrainz(title, constraint, type_text)
-                if primary["status"] == "no_match":
-                    fallback = await self.lookup_wikidata(title, media_type, constraint)
-                    return self._fallback_result(primary, fallback)
-                return primary
+                return await self._with_wikidata_fallback(
+                    lambda: self.lookup_musicbrainz(title, constraint, type_text, notes),
+                    lambda: self.lookup_wikidata(title, media_type, constraint), "MusicBrainz",
+                )
             if media_type == "unknown":
-                return await self._lookup_unknown(title, constraint, type_text)
+                return await self._lookup_unknown(title, constraint, type_text, notes)
             return await self.lookup_wikidata(title, media_type, constraint)
         except Exception as error:
             return lookup_result("None", "error", notes=f"Online lookup failed: {error}"[:1500])
+
+    async def _with_wikidata_fallback(self, primary_call, fallback_call, primary_source: str) -> dict:
+        try:
+            primary = await primary_call()
+        except Exception as primary_error:
+            try:
+                fallback = await fallback_call()
+            except Exception as fallback_error:
+                return lookup_result(
+                    primary_source, "error",
+                    notes=f"{primary_source} failed: {primary_error}; Wikidata fallback failed: {fallback_error}"[:1500],
+                )
+            if fallback["status"] == "matched":
+                fallback["partial"] = True
+                fallback["confidence"] = "low"
+                fallback["notes"] = f"{primary_source} was unavailable ({primary_error}); a unique Wikidata fallback match was found and requires review. " + fallback.get("notes", "")
+                return fallback
+            return lookup_result(
+                primary_source, "error",
+                notes=f"{primary_source} failed: {primary_error}; Wikidata fallback status: {fallback['status']} {fallback.get('notes', '')}"[:1500],
+            )
+        if primary["status"] == "no_match":
+            try:
+                fallback = await fallback_call()
+            except Exception as fallback_error:
+                return lookup_result(
+                    primary_source, "error",
+                    notes=f"{primary_source} found no match; Wikidata fallback failed: {fallback_error}"[:1500],
+                )
+            return self._fallback_result(primary, fallback)
+        return primary
 
     def _fallback_result(self, primary: dict, fallback: dict) -> dict:
         if fallback["status"] == "matched":
@@ -214,12 +242,12 @@ class SourceClient:
         )
         return primary
 
-    async def _lookup_unknown(self, title: str, constraint: str, type_text: str) -> dict:
+    async def _lookup_unknown(self, title: str, constraint: str, type_text: str, notes: str = "") -> dict:
         calls = [
             self.lookup_tmdb(title, "movie", constraint),
             self.lookup_tmdb(title, "tv", constraint),
-            self.lookup_open_library(title, constraint),
-            self.lookup_musicbrainz(title, constraint, type_text),
+            self.lookup_open_library(title, constraint, notes),
+            self.lookup_musicbrainz(title, constraint, type_text, notes),
             self.lookup_wikidata(title, "unknown", constraint),
             self.lookup_crossref(title, constraint, "unknown"),
         ]
@@ -355,7 +383,7 @@ class SourceClient:
             partial=truncated,
         )
 
-    async def lookup_open_library(self, title: str, constraint: str) -> dict:
+    async def lookup_open_library(self, title: str, constraint: str, notes: str = "") -> dict:
         payload = await self.request(
             "GET", "https://openlibrary.org/search.json",
             params={
@@ -394,24 +422,38 @@ class SourceClient:
             ))
         key = clean_text(row.get("key"))
         multiple_contributors = len(credits) > 1
+        hints = {normalize_title(hint) for hint in creator_hints(notes)}
+        for credit in credits:
+            if hints or multiple_contributors:
+                hinted = normalize_title(credit.get("name")) in hints
+                credit["auto_link"] = hinted if hints else False
+                if not credit["auto_link"]:
+                    credit["review_reason"] = "Open Library contributor role is uncertain; an explicit creator hint is required."
         notes = "Authors and available Open Library author keys included."
         if multiple_contributors:
             notes += " Multiple contributor names were returned; verify author, editor and translator roles before treating the set as complete."
+        if hints:
+            notes += " Explicit creator hints from Notes were used to limit automatic links."
+        needs_review = any(credit.get("auto_link") is False for credit in credits)
         return lookup_result(
             "Open Library", "matched", source_url=f"https://openlibrary.org{key}",
             source_id=key, matched_title=row.get("title"), matched_year=row.get("first_publish_year"),
             credits=credits, external_ids=[f"Open Library:{key}"],
-            notes=notes, partial=multiple_contributors,
+            notes=notes, partial=needs_review,
         )
 
-    async def lookup_musicbrainz(self, title: str, constraint: str, type_text: str = "") -> dict:
+    async def lookup_musicbrainz(self, title: str, constraint: str, type_text: str = "", notes: str = "") -> dict:
         normalized_type = normalize_title(type_text)
         artist_lookup = any(word in normalized_type.split() for word in {"artist", "band", "musician"})
         if artist_lookup:
             return await self._musicbrainz_artist(title, constraint)
+        hints = creator_hints(notes)
+        query = f'releasegroup:"{title.replace(chr(34), "")}"'
+        if hints:
+            query += f' AND artist:"{hints[0].replace(chr(34), "")}"'
         payload = await self.request(
             "GET", "https://musicbrainz.org/ws/2/release-group/",
-            params={"query": f'releasegroup:"{title.replace(chr(34), "")}"', "fmt": "json", "limit": 25},
+            params={"query": query, "fmt": "json", "limit": 25},
         )
         matches = []
         for row in payload.get("release-groups", []):
@@ -446,12 +488,22 @@ class SourceClient:
                 f"MusicBrainz:artist:{artist.get('id')}" if artist.get("id") else None,
             ))
         release_id = row["id"]
+        hint_names = {normalize_title(hint) for hint in hints}
+        for credit in credits:
+            if hint_names:
+                credit["auto_link"] = normalize_title(credit.get("name")) in hint_names
+                if not credit["auto_link"]:
+                    credit["review_reason"] = "MusicBrainz artist credit does not match the explicit creator hint in Notes."
+        notes_text = "Release-group artist credits included."
+        if hint_names:
+            notes_text += " Explicit creator hints from Notes were used in the lookup and to limit automatic links."
         return lookup_result(
             "MusicBrainz", "matched", source_url=f"https://musicbrainz.org/release-group/{release_id}",
             source_id=f"release-group:{release_id}", matched_title=row.get("title"),
             matched_year=candidate_year(row.get("first-release-date")), credits=credits,
             external_ids=[f"MusicBrainz:release-group:{release_id}"],
-            notes="Release-group artist credits included.",
+            notes=notes_text,
+            partial=any(credit.get("auto_link") is False for credit in credits),
         )
 
     async def _musicbrainz_artist(self, title: str, constraint: str) -> dict:
