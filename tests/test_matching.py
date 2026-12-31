@@ -14,6 +14,7 @@ from credit_worker.matching import (
     normalize_media_type,
     normalize_title,
     parse_year_constraint,
+    split_external_ids,
     year_matches,
 )
 
@@ -68,6 +69,10 @@ class MatchingTests(unittest.TestCase):
 
     def test_merging_and_deduplication(self):
         self.assertEqual(merge_external_ids("TMDB:1\nWikidata:Q2", ["TMDB:1", "IMDb:tt1"]), "TMDB:1\nWikidata:Q2\nIMDb:tt1")
+        self.assertEqual(
+            split_external_ids("Wikidata:Q2<br />MusicBrainz\\:artist\\:abc<br />IMDb:nm1"),
+            ["Wikidata:Q2", "MusicBrainz:artist:abc", "IMDb:nm1"],
+        )
         self.assertEqual(merge_roles("Director / Writer", ["director", "Producer"]), "Director / Writer / Producer")
         credits, truncated = dedupe_credits([
             {"name": "Ridley Scott", "roles": ["Director"], "external_id": "TMDB:1"},

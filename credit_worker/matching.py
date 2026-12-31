@@ -260,11 +260,21 @@ def description_compatible(description: Any, media_type: str) -> bool:
     return any(keyword and keyword in text for keyword in normalized_keywords)
 
 
+def split_external_ids(value: Any) -> list[str]:
+    text = re.sub(r"<br\s*/?>", "\n", str(value or ""), flags=re.I)
+    text = text.replace("\\:", ":")
+    values = []
+    for item in re.split(r"[\n,]+", text):
+        cleaned = clean_text(item).replace("\\:", ":")
+        if cleaned:
+            values.append(cleaned)
+    return values
+
+
 def merge_external_ids(existing: Any, new_ids: list[str]) -> str:
-    values = re.split(r"[\n,]+", str(existing or ""))
     merged = []
-    for value in values + new_ids:
-        cleaned = clean_text(value)
+    for value in split_external_ids(existing) + new_ids:
+        cleaned = clean_text(value).replace("\\:", ":")
         if cleaned and cleaned not in merged:
             merged.append(cleaned)
     return "\n".join(merged)

@@ -1,4 +1,3 @@
-import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +17,7 @@ from .matching import (
     merge_roles,
     normalize_media_type,
     normalize_title,
+    split_external_ids,
 )
 from .notion import NotionClient, normalize_id, page_database, page_title, page_url, property_value
 from .sources import SourceClient, lookup_result
@@ -65,11 +65,7 @@ def text_value(value: Any) -> str:
 
 
 def external_id_set(value: Any) -> set[str]:
-    return {
-        clean_text(item)
-        for item in re.split(r"[\n,]+", str(value or ""))
-        if clean_text(item)
-    }
+    return set(split_external_ids(value))
 
 
 def utc_now() -> str:
@@ -94,7 +90,7 @@ class CreditProcessor:
         return {
             "id": normalize_id(page.get("id")),
             "name": page_title(page, "Creators"),
-            "external_ids": text_value(property_value(properties.get("External IDs"))),
+            "external_ids": "\n".join(split_external_ids(property_value(properties.get("External IDs")))), 
             "roles": text_value(property_value(properties.get("Role(s)"))),
             "raw": page,
         }
@@ -231,8 +227,15 @@ class CreditProcessor:
         existing_ids = [normalize_id(item) for item in (property_value(properties.get(relation_name)) or [])]
         target_ids = set(existing_ids)
         creators = await self.creators()
+        creators_by_id = {creator["id"]: creator for creator in creators}
         resolved_ids = list(existing_ids)
+        initial_ids = set(existing_ids)
         resolved_names = []
+        for creator_id in existing_ids:
+            creator = creators_by_id.get(creator_id)
+            if creator:
+                roles = creator.get("roles") or "Creator"
+                resolved_names.append(f"{creator.get('name')} ({roles})")
         unresolved = []
         planned_creates = []
         creator_updates = []
@@ -285,7 +288,10 @@ class CreditProcessor:
             if creator_id not in resolved_ids:
                 resolved_ids.append(creator_id)
             target_ids.add(creator_id)
-            resolved_names.append(f"{credit.get('name')} ({' / '.join(credit.get('roles') or ['Creator'])})")
+            if creator_id not in initial_ids:
+                display = f"{credit.get('name')} ({' / '.join(credit.get('roles') or ['Creator'])})"
+                if display not in resolved_names:
+                    resolved_names.append(display)
 
         if not self.dry_run:
             for summary, merged_ids, merged_roles in creator_updates:
@@ -313,7 +319,7 @@ class CreditProcessor:
             target_values = {relation_name: resolved_ids}
             if database == "Works":
                 target_values.update({
-                    "External IDs": merge_external_ids(text_value(property_value(properties.get("External IDs"))), lookup.get("external_ids") or []),
+                    "External IDs": merge_external_ids(property_value(properties.get("External IDs")), lookup.get("external_ids") or []),
                     "Credit status": status,
                     "Credit checked": utc_now(),
                 })

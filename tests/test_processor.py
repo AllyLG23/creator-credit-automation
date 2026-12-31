@@ -190,6 +190,20 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["creator_ids"], [])
         self.assertIn("Contributor role is uncertain", result["notes"])
 
+    async def test_rich_text_external_ids_match_existing_related_creator(self):
+        creator = make_page("22222222-2222-4222-8222-222222222222", "Creators", {
+            "Name": "Arlo Parks", "Role(s)": "Artist / Performer",
+            "External IDs": "Wikidata:Q79097672<br />MusicBrainz\\:artist\\:abc<br />IMDb:nm12079530",
+        })
+        work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Ambiguous Desire", "Type": "Album", "Creators": [creator["id"]]})
+        notion = FakeNotion([work, creator])
+        lookup = matched_result("Arlo Parks", "Wikidata:Q79097672")
+        processor = CreditProcessor(notion, FakeSources(lookup), dry_run=True)
+        result = await processor.process_page(work["id"], "Works", "event-rich-ids")
+        self.assertEqual(result["status"], "Linked")
+        self.assertEqual(result["creator_ids"], [creator["id"]])
+        self.assertEqual(result["creator_names"], ["Arlo Parks (Artist / Performer)"])
+
     async def test_unique_external_id_overrides_same_name_duplicate(self):
         first = make_page("22222222-2222-4222-8222-222222222222", "Creators", {"Name": "Ridley Scott", "External IDs": "TMDB:person:1"})
         second = make_page("33333333-3333-4333-8333-333333333333", "Creators", {"Name": "Ridley Scott", "External IDs": "TMDB:person:999"})
