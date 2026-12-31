@@ -183,7 +183,9 @@ class NotionClient:
             else:
                 date_value = {"start": value} if value else None
             return {"date": date_value}
-        if kind in {"number", "checkbox", "url", "email", "phone_number"}:
+        if kind in {"url", "email", "phone_number"}:
+            return {kind: value or None}
+        if kind in {"number", "checkbox"}:
             return {kind: value}
         raise RuntimeError(f"Unsupported Notion property type {kind!r} for {name!r}")
 
