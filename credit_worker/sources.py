@@ -259,10 +259,25 @@ class SourceClient:
         matched = [item for item in normalized if item["status"] == "matched"]
         problematic = [item for item in normalized if item["status"] in {"ambiguous", "error"}]
         if len(matched) == 1 and not problematic:
-            matched[0]["notes"] = "; ".join(
-                filter(None, ["Unique exact match across the checked sources", matched[0].get("notes", "")])
+            match = matched[0]
+            return lookup_result(
+                match["source"], "ambiguous",
+                source_url=match.get("source_url", ""),
+                source_id=match.get("source_id", ""),
+                matched_title=match.get("matched_title", ""),
+                matched_year=match.get("matched_year"),
+                notes=(
+                    "One exact title match was found, but the entry has no compatible media type. "
+                    "Confirm the intended type before any creator credits can be linked."
+                ),
+                candidates=[{
+                    "id": match.get("source_id", ""),
+                    "title": match.get("matched_title", ""),
+                    "year": match.get("matched_year"),
+                    "url": match.get("source_url", ""),
+                    "description": match.get("source", ""),
+                }],
             )
-            return matched[0]
         candidates = []
         for item in normalized:
             candidates.extend(item.get("candidates", []))

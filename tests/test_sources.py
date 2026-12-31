@@ -37,6 +37,27 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "ambiguous")
         self.assertEqual(client.calls, [])
 
+    async def test_unknown_type_never_auto_links_a_unique_title_match(self):
+        client = FakeSourceClient({})
+        async def no_match(*args):
+            return lookup_result("None", "no_match")
+        async def unique_book(*args):
+            return lookup_result(
+                "Open Library", "matched", source_url="https://openlibrary.org/works/OL1W",
+                source_id="OL1W", matched_title="Trans Pride", matched_year=2024,
+                credits=[{"name": "Unrelated Author", "roles": ["Author"], "external_id": "Open Library:OL1A"}],
+            )
+        client.lookup_tmdb = no_match
+        client.lookup_open_library = unique_book
+        client.lookup_musicbrainz = no_match
+        client.lookup_wikidata = no_match
+        client.lookup_crossref = no_match
+        result = await client.lookup("Trans Pride", "unknown")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["credits"], [])
+        self.assertIn("no compatible media type", result["notes"])
+        self.assertEqual(result["candidates"][0]["title"], "Trans Pride")
+
     async def test_tmdb_movie_credits_and_authentication(self):
         search_url = "https://api.themoviedb.org/3/search/movie"
         detail_url = "https://api.themoviedb.org/3/movie/348"

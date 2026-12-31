@@ -254,16 +254,17 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("generic Activity/New experience", result["notes"])
         self.assertEqual(sources.calls, [])
 
-    async def test_unlinked_specific_creative_media_still_uses_online_lookup(self):
+    async def test_unlinked_specific_creative_media_uses_lookup_but_unknown_type_does_not_auto_link(self):
         book = make_page("66666666-6666-4666-8666-666666666664", "Media & Events log", {"Title": "Educated", "Activity type": "Book", "Work": []})
         generic_media = make_page("66666666-6666-4666-8666-666666666665", "Media & Events log", {"Title": "Alien", "Activity type": "Media", "Work": []})
         notion = FakeNotion([book, generic_media])
         sources = FakeSources(matched_result())
-        processor = CreditProcessor(notion, sources, dry_run=True)
+        processor = CreditProcessor(notion, sources, dry_run=False)
         book_result = await processor.process_page(book["id"], "Media & Events log", "event-book")
         media_result = await processor.process_page(generic_media["id"], "Media & Events log", "event-media")
         self.assertEqual(book_result["status"], "Linked")
-        self.assertEqual(media_result["status"], "Linked")
+        self.assertEqual(media_result["status"], "Review")
+        self.assertEqual(media_result["creator_ids"], [])
         self.assertEqual(len(sources.calls), 2)
 
     async def test_temporary_outage_review_is_retryable_but_ambiguity_is_not(self):

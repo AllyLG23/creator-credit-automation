@@ -13,6 +13,7 @@ from .config import (
 from .matching import (
     clean_text,
     creator_resolution_decision,
+    infer_type_from_notes,
     merge_external_ids,
     merge_roles,
     normalize_media_type,
@@ -220,6 +221,7 @@ class CreditProcessor:
         if database in YEAR_PROPERTY:
             year_constraint = text_value(property_value(properties.get(YEAR_PROPERTY[database])))
         notes = text_value(property_value(properties.get("Notes"))) if database == "Works" else ""
+        effective_media_type = media_type if media_type != "unknown" else infer_type_from_notes(notes)
         lookup = await self.sources.lookup(title, media_type, year_constraint, notes, type_text)
         if lookup["status"] == "error":
             return await self._finish(page, database, "Failed", lookup["source"], notes=lookup["notes"], event_id=event_id, confidence="Low")
@@ -231,6 +233,15 @@ class CreditProcessor:
                     for item in lookup["candidates"][:5]
                 )
             return await self._finish(page, database, "Review", lookup["source"], notes=note[:1800], event_id=event_id, confidence="Low")
+        if effective_media_type in {"unknown", "ambiguous"}:
+            return await self._finish(
+                page, database, "Review", lookup["source"],
+                notes=(
+                    f"Online match '{lookup.get('matched_title') or title}' requires a compatible media type "
+                    f"before creator credits can be linked. Source: {lookup.get('source_url') or lookup['source']}"
+                )[:1800],
+                event_id=event_id, confidence="Low",
+            )
         return await self._apply_matched(page, database, lookup, event_id)
 
     async def _apply_matched(self, page: dict, database: str, lookup: dict, event_id: str) -> dict:
