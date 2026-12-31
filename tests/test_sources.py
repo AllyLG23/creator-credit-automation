@@ -73,6 +73,25 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         detail_call = [call for call in client.calls if call[1] == detail_url][0]
         self.assertEqual(detail_call[2]["params"]["api_key"], "test-key")
 
+    async def test_tmdb_tv_priority_keeps_creators_and_writers_before_mass_episode_crew(self):
+        search_url = "https://api.themoviedb.org/3/search/tv"
+        detail_url = "https://api.themoviedb.org/3/tv/999"
+        crew = [{"id": 1000 + i, "name": f"Director {i}", "department": "Directing", "jobs": [{"job": "Director"}]} for i in range(35)]
+        crew.append({"id": 2000, "name": "Lead Writer", "department": "Writing", "jobs": [{"job": "Writer"}]})
+        client = FakeSourceClient({
+            search_url: {"results": [{"id": 999, "name": "Long Series", "first_air_date": "2020-01-01"}]},
+            detail_url: {
+                "id": 999, "name": "Long Series", "first_air_date": "2020-01-01",
+                "created_by": [{"id": 3000, "name": "Series Creator"}],
+                "credits": {"cast": [], "crew": []}, "aggregate_credits": {"crew": crew},
+            },
+        })
+        result = await client.lookup_tmdb("Long Series", "tv", "2020")
+        self.assertTrue(result["partial"])
+        self.assertEqual(len(result["credits"]), 30)
+        self.assertTrue(any(c["name"] == "Series Creator" for c in result["credits"]))
+        self.assertTrue(any(c["name"] == "Lead Writer" for c in result["credits"]))
+
     async def test_tmdb_multiple_exact_matches_are_ambiguous(self):
         url = "https://api.themoviedb.org/3/search/movie"
         client = FakeSourceClient({url: {"results": [

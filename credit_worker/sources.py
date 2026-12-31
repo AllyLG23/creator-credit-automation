@@ -314,6 +314,8 @@ class SourceClient:
             ))
         crew = list((details.get("credits") or {}).get("crew") or [])
         crew += list((details.get("aggregate_credits") or {}).get("crew") or [])
+        crew_credits = []
+        series_creators = []
         for person in crew:
             department = clean_text(person.get("department"))
             jobs = person.get("jobs") or [{"job": person.get("job")}]
@@ -325,15 +327,17 @@ class SourceClient:
                 elif job in {"Writer", "Screenplay", "Story", "Teleplay"} or department == "Writing":
                     role = "Writer"
                 if role:
-                    credits.append(normalize_credit(
+                    crew_credits.append(normalize_credit(
                         person.get("name") or person.get("original_name"), [role],
                         f"TMDB:person:{person.get('id')}" if person.get("id") else None,
                     ))
         for person in details.get("created_by") or []:
-            credits.append(normalize_credit(
+            series_creators.append(normalize_credit(
                 person.get("name") or person.get("original_name"), ["Creator"],
                 f"TMDB:person:{person.get('id')}" if person.get("id") else None,
             ))
+        crew_credits.sort(key=lambda credit: 0 if "Writer" in (credit.get("roles") or []) else 1)
+        credits += series_creators + crew_credits
         credits, truncated = dedupe_credits(credits)
         matched_title = details.get("title") or details.get("name") or row_title
         date = details.get("release_date") or details.get("first_air_date") or date
