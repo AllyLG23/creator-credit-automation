@@ -125,7 +125,7 @@ class SourceClient:
 
     async def request(self, method: str, url: str, **kwargs) -> dict:
         last_error = None
-        for attempt in range(4):
+        for attempt in range(6):
             await self._throttle(url)
             try:
                 response = await self.client.request(method, url, **kwargs)
@@ -140,7 +140,7 @@ class SourceClient:
                     delay = float(retry_after) if retry_after else 0.6 * (2**attempt)
                 except ValueError:
                     delay = 0.6 * (2**attempt)
-                await asyncio.sleep(min(max(delay, 0.5), 20.0))
+                await asyncio.sleep(min(max(delay, 0.5), 30.0))
                 continue
             if response.status_code >= 400:
                 raise RuntimeError(f"{self._host_key(url)} HTTP {response.status_code}: {response.text[:400]}")
@@ -296,7 +296,7 @@ class SourceClient:
             )
         row = matches[0]
         tmdb_id = row["id"]
-        detail_params = {"append_to_response": "credits,external_ids", "language": "en-US"}
+        detail_params = {"append_to_response": "credits,aggregate_credits,external_ids", "language": "en-US"}
         if not self.tmdb_api_key.startswith("eyJ"):
             detail_params["api_key"] = self.tmdb_api_key
         details = await self.request(
@@ -312,19 +312,23 @@ class SourceClient:
                 person.get("name") or person.get("original_name"), ["Lead actor"],
                 f"TMDB:person:{person.get('id')}" if person.get("id") else None,
             ))
-        for person in (details.get("credits") or {}).get("crew") or []:
-            job = clean_text(person.get("job"))
+        crew = list((details.get("credits") or {}).get("crew") or [])
+        crew += list((details.get("aggregate_credits") or {}).get("crew") or [])
+        for person in crew:
             department = clean_text(person.get("department"))
-            role = None
-            if job == "Director":
-                role = "Director"
-            elif job in {"Writer", "Screenplay", "Story", "Teleplay"} or department == "Writing":
-                role = "Writer"
-            if role:
-                credits.append(normalize_credit(
-                    person.get("name") or person.get("original_name"), [role],
-                    f"TMDB:person:{person.get('id')}" if person.get("id") else None,
-                ))
+            jobs = person.get("jobs") or [{"job": person.get("job")}]
+            for job_item in jobs:
+                job = clean_text(job_item.get("job"))
+                role = None
+                if job == "Director":
+                    role = "Director"
+                elif job in {"Writer", "Screenplay", "Story", "Teleplay"} or department == "Writing":
+                    role = "Writer"
+                if role:
+                    credits.append(normalize_credit(
+                        person.get("name") or person.get("original_name"), [role],
+                        f"TMDB:person:{person.get('id')}" if person.get("id") else None,
+                    ))
         for person in details.get("created_by") or []:
             credits.append(normalize_credit(
                 person.get("name") or person.get("original_name"), ["Creator"],
@@ -343,7 +347,7 @@ class SourceClient:
             "TMDB", "matched", source_url=f"https://www.themoviedb.org/{endpoint}/{tmdb_id}",
             source_id=f"{endpoint}:{tmdb_id}", matched_title=matched_title,
             matched_year=candidate_year(date), credits=credits, external_ids=external_ids,
-            notes="Top five billed cast, directors, writers" + (" and TV creators" if media_type == "tv" else "") + " included.",
+            notes="Top five billed cast, directors, writers" + (" and available TV series/episode creators" if media_type == "tv" else "") + " included.",
             partial=truncated,
         )
 
@@ -385,11 +389,15 @@ class SourceClient:
                 name, ["Author"], f"Open Library:{key}" if key else None
             ))
         key = clean_text(row.get("key"))
+        multiple_contributors = len(credits) > 1
+        notes = "Authors and available Open Library author keys included."
+        if multiple_contributors:
+            notes += " Multiple contributor names were returned; verify author, editor and translator roles before treating the set as complete."
         return lookup_result(
             "Open Library", "matched", source_url=f"https://openlibrary.org{key}",
             source_id=key, matched_title=row.get("title"), matched_year=row.get("first_publish_year"),
             credits=credits, external_ids=[f"Open Library:{key}"],
-            notes="Authors and available Open Library author keys included.",
+            notes=notes, partial=multiple_contributors,
         )
 
     async def lookup_musicbrainz(self, title: str, constraint: str, type_text: str = "") -> dict:
@@ -591,9 +599,13 @@ class SourceClient:
                     credit_refs.append((creator_qid, role))
         creator_entities = await self._wikidata_entities(sorted(set(creator_ids)), props="labels|claims")
         credits = []
+        missing_labels = []
         for creator_qid, role in credit_refs:
             creator = creator_entities.get(creator_qid) or {}
-            name = (creator.get("labels") or {}).get("en", {}).get("value") or creator_qid
+            name = (creator.get("labels") or {}).get("en", {}).get("value") or ""
+            if not name:
+                missing_labels.append(creator_qid)
+                continue
             external_ids = [f"Wikidata:{creator_qid}"]
             for prop, prefix in (("P345", "IMDb"), ("P496", "ORCID"), ("P434", "MusicBrainz:artist"), ("P214", "VIAF")):
                 for value in _claim_values(creator, prop):
@@ -609,8 +621,11 @@ class SourceClient:
         matched_year = next((candidate_year(date) for date in dates if candidate_year(date)), None)
         label = (entity.get("labels") or {}).get("en", {}).get("value") or row.get("label")
         notes = "Wikidata creator claims included."
+        if missing_labels:
+            truncated = True
+            notes += " Credits without English labels were left unresolved: " + ", ".join(missing_labels[:10]) + "."
         if truncated or deduped_truncated:
-            notes += " Some credits were truncated and require review."
+            notes += " Some credits were truncated or unresolved and require review."
         return lookup_result(
             "Wikidata", "matched", source_url=f"https://www.wikidata.org/wiki/{qid}",
             source_id=qid, matched_title=label, matched_year=matched_year,

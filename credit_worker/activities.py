@@ -135,11 +135,12 @@ async def check_online_sources(input: SourceCheckInput) -> dict:
 
         calls = {
             "TMDB movie": (sources.lookup_tmdb, ("Alien", "movie", "1979"), "Ridley Scott"),
-            "TMDB TV": (sources.lookup_tmdb, ("Doctor Who", "tv", "2005"), "Doctor Who"),
+            "TMDB TV": (sources.lookup_tmdb, ("Doctor Who", "tv", "2005"), "Jodie Whittaker"),
+            "TMDB TV created_by": (sources.lookup_tmdb, ("Sherlock", "tv", "2010"), "Steven Moffat"),
             "Open Library": (sources.lookup_open_library, ("Educated", "2018"), "Tara Westover"),
             "MusicBrainz": (sources.lookup_musicbrainz, ("OK Computer", "1997", "Album"), "Radiohead"),
             "Wikidata": (sources.lookup_wikidata, ("Alien", "movie", "1979"), "Ridley Scott"),
-            "Crossref": (sources.lookup_crossref, ("A Mathematical Theory of Communication", "1948", "article"), "Shannon"),
+            "Crossref": (sources.lookup_crossref, ("Deep Residual Learning for Image Recognition", "2016", "article"), "Kaiming He"),
         }
         for name, (function, args, expected_text) in calls.items():
             try:

@@ -56,6 +56,9 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
                         {"id": 12, "name": "Producer", "job": "Producer", "department": "Production"},
                     ],
                 },
+                "aggregate_credits": {"crew": [
+                    {"id": 13, "name": "Episode Director", "department": "Directing", "jobs": [{"job": "Director"}]}
+                ]},
             },
         })
         result = await client.lookup_tmdb("Alien", "movie", "1979")
@@ -65,6 +68,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(c["name"] == "Ridley Scott" and c["roles"] == ["Director"] for c in result["credits"]))
         self.assertTrue(any(c["name"] == "Dan O'Bannon" and c["roles"] == ["Writer"] for c in result["credits"]))
         self.assertFalse(any(c["name"] == "Producer" for c in result["credits"]))
+        self.assertTrue(any(c["name"] == "Episode Director" for c in result["credits"]))
         self.assertIn("IMDb:tt0078748", result["external_ids"])
         detail_call = [call for call in client.calls if call[1] == detail_url][0]
         self.assertEqual(detail_call[2]["params"]["api_key"], "test-key")
@@ -83,13 +87,15 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         url = "https://openlibrary.org/search.json"
         row = {
             "key": "/works/OL1W", "title": "Educated", "first_publish_year": 2018,
-            "author_name": ["Tara Westover"], "author_key": ["OL1A"],
+            "author_name": ["Tara Westover", "Orah Danḳner"], "author_key": ["OL1A", "OL2A"],
         }
         client = FakeSourceClient({url: {"docs": [row, row, {"key": "/works/OL2W", "title": "Other", "first_publish_year": 2018}]}})
         result = await client.lookup_open_library("Educated", "2018")
         self.assertEqual(result["status"], "matched")
         self.assertEqual(result["credits"][0]["name"], "Tara Westover")
         self.assertEqual(result["credits"][0]["external_id"], "Open Library:OL1A")
+        self.assertEqual(len(result["credits"]), 2)
+        self.assertTrue(result["partial"])
 
     async def test_musicbrainz_release_group_artist_credit(self):
         url = "https://musicbrainz.org/ws/2/release-group/"
@@ -133,11 +139,20 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "ambiguous")
         self.assertEqual(len(result["candidates"]), 2)
 
+    async def test_wikidata_missing_label_is_not_used_as_a_name(self):
+        client = FakeWikidataClient(missing_label=True)
+        result = await client.lookup_wikidata("Alien", "movie", "1979")
+        self.assertEqual(result["status"], "matched")
+        self.assertTrue(result["partial"])
+        self.assertFalse(any(c["name"] == "Q4" for c in result["credits"]))
+        self.assertIn("Q4", result["notes"])
+
 
 class FakeWikidataClient(FakeSourceClient):
-    def __init__(self, ambiguous=False):
+    def __init__(self, ambiguous=False, missing_label=False):
         super().__init__({})
         self.ambiguous = ambiguous
+        self.missing_label = missing_label
 
     async def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
@@ -156,17 +171,22 @@ class FakeWikidataClient(FakeSourceClient):
                 for qid in ids
             }}
         if "Q1" in ids:
+            claims = {
+                "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1979-05-25T00:00:00Z"}}}}],
+                "P57": [{"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}],
+                "P161": [{"mainsnak": {"datavalue": {"value": {"id": "Q3"}}}}],
+                "P345": [{"mainsnak": {"datavalue": {"value": "tt0078748"}}}],
+            }
+            if self.missing_label:
+                claims["P170"] = [{"mainsnak": {"datavalue": {"value": {"id": "Q4"}}}}]
             return {"entities": {"Q1": {
-                "id": "Q1", "labels": {"en": {"value": "Alien"}},
-                "claims": {
-                    "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1979-05-25T00:00:00Z"}}}}],
-                    "P57": [{"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}],
-                    "P161": [{"mainsnak": {"datavalue": {"value": {"id": "Q3"}}}}],
-                    "P345": [{"mainsnak": {"datavalue": {"value": "tt0078748"}}}],
-                },
+                "id": "Q1", "labels": {"en": {"value": "Alien"}}, "claims": claims,
             }}}
         entities = {}
         for qid in ids:
+            if qid == "Q4":
+                entities[qid] = {"id": qid, "labels": {}, "claims": {}}
+                continue
             name = "Ridley Scott" if qid == "Q2" else "Sigourney Weaver"
             entities[qid] = {
                 "id": qid, "labels": {"en": {"value": name}},
