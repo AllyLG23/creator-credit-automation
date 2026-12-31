@@ -203,7 +203,10 @@ class NotionClient:
         cursor: str | None = None,
         filter_value: dict | None = None,
     ) -> dict:
-        payload: dict[str, Any] = {"page_size": min(max(page_size, 1), 100)}
+        payload: dict[str, Any] = {
+            "page_size": min(max(page_size, 1), 100),
+            "sorts": [{"timestamp": "created_time", "direction": "ascending"}],
+        }
         if cursor:
             payload["start_cursor"] = cursor
         if filter_value:
