@@ -22,6 +22,8 @@ from .matching import (
 from .notion import NotionClient, normalize_id, page_database, page_title, page_url, property_value
 from .sources import SourceClient, lookup_result
 
+GENERIC_PERSONAL_MEDIA_TYPES = {"", "activity", "new experience"}
+
 NON_CREATIVE_WORDS = {
     "admin",
     "appointment",
@@ -200,8 +202,18 @@ class CreditProcessor:
         title = page_title(page, database)
         type_text = text_value(property_value(properties.get(TYPE_PROPERTY.get(database, "")))) if database in TYPE_PROPERTY else ""
         media_type = normalize_media_type(type_text) if type_text else "unknown"
+        normalized_type = normalize_title(type_text)
+        if database == "Media & Events log" and normalized_type in GENERIC_PERSONAL_MEDIA_TYPES:
+            return await self._finish(
+                page, database, "Skipped", "None",
+                notes=(
+                    "No linked Work and the generic Activity/New experience type does not establish a creative work. "
+                    "Online creator lookup skipped; add a Work relation or a specific creative type to enable it."
+                ),
+                event_id=event_id,
+            )
         if media_type == "unknown" and database in {"Media & Events log", "Events to attend"}:
-            words = set(normalize_title(type_text).split())
+            words = set(normalized_type.split())
             if words & NON_CREATIVE_WORDS:
                 return await self._finish(page, database, "Skipped", "None", notes=f"Non-creative activity type: {type_text}.", event_id=event_id)
         year_constraint = ""

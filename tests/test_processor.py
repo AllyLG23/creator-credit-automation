@@ -239,6 +239,33 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(media_result["status"], "Skipped")
         self.assertEqual(sources.calls, [])
 
+    async def test_unlinked_generic_personal_media_is_skipped_without_lookup(self):
+        pages = [
+            make_page("66666666-6666-4666-8666-666666666661", "Media & Events log", {"Title": "Battenburg cake", "Activity type": "Activity", "Work": []}),
+            make_page("66666666-6666-4666-8666-666666666662", "Media & Events log", {"Title": "Ice skating", "Activity type": "New experience", "Work": []}),
+            make_page("66666666-6666-4666-8666-666666666663", "Media & Events log", {"Title": "House viewing", "Activity type": "", "Work": []}),
+        ]
+        notion = FakeNotion(pages)
+        sources = FakeSources(matched_result())
+        processor = CreditProcessor(notion, sources, dry_run=True)
+        for index, page in enumerate(pages):
+            result = await processor.process_page(page["id"], "Media & Events log", f"event-generic-{index}")
+            self.assertEqual(result["status"], "Skipped")
+            self.assertIn("generic Activity/New experience", result["notes"])
+        self.assertEqual(sources.calls, [])
+
+    async def test_unlinked_specific_creative_media_still_uses_online_lookup(self):
+        book = make_page("66666666-6666-4666-8666-666666666664", "Media & Events log", {"Title": "Educated", "Activity type": "Book", "Work": []})
+        generic_media = make_page("66666666-6666-4666-8666-666666666665", "Media & Events log", {"Title": "Alien", "Activity type": "Media", "Work": []})
+        notion = FakeNotion([book, generic_media])
+        sources = FakeSources(matched_result())
+        processor = CreditProcessor(notion, sources, dry_run=True)
+        book_result = await processor.process_page(book["id"], "Media & Events log", "event-book")
+        media_result = await processor.process_page(generic_media["id"], "Media & Events log", "event-media")
+        self.assertEqual(book_result["status"], "Linked")
+        self.assertEqual(media_result["status"], "Linked")
+        self.assertEqual(len(sources.calls), 2)
+
     async def test_temporary_outage_review_is_retryable_but_ambiguity_is_not(self):
         work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Alien", "Type": "Film"})
         temporary_log = make_page("77777777-7777-4777-8777-777777777777", "Creator Credit Log", {"Entry": "Alien", "Status": "Review", "Event ID": "event-retry", "Notes": "MusicBrainz was unavailable; fallback requires review."})
