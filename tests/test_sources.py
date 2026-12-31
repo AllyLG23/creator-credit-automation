@@ -1,0 +1,179 @@
+import sys
+import types
+import unittest
+
+try:
+    import httpx  # noqa: F401
+except ModuleNotFoundError:
+    httpx = types.ModuleType("httpx")
+    httpx.AsyncClient = object
+    httpx.TimeoutException = TimeoutError
+    httpx.NetworkError = OSError
+    sys.modules["httpx"] = httpx
+
+from credit_worker.sources import SourceClient
+
+
+class FakeSourceClient(SourceClient):
+    def __init__(self, responses):
+        self.responses = responses
+        self.tmdb_api_key = "test-key"
+        self.calls = []
+
+    async def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        response = self.responses[url]
+        if isinstance(response, list):
+            return response.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class SourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ambiguous_type_does_not_call_sources(self):
+        client = FakeSourceClient({})
+        result = await client.lookup("Waiting for Godot", "ambiguous")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(client.calls, [])
+
+    async def test_tmdb_movie_credits_and_authentication(self):
+        search_url = "https://api.themoviedb.org/3/search/movie"
+        detail_url = "https://api.themoviedb.org/3/movie/348"
+        client = FakeSourceClient({
+            search_url: {"results": [{
+                "id": 348, "title": "Alien", "original_title": "Alien",
+                "release_date": "1979-05-25",
+            }]},
+            detail_url: {
+                "id": 348, "title": "Alien", "release_date": "1979-05-25",
+                "external_ids": {"imdb_id": "tt0078748"},
+                "credits": {
+                    "cast": [{"id": index, "name": f"Actor {index}", "order": index} for index in range(1, 8)],
+                    "crew": [
+                        {"id": 10, "name": "Ridley Scott", "job": "Director", "department": "Directing"},
+                        {"id": 11, "name": "Dan O'Bannon", "job": "Screenplay", "department": "Writing"},
+                        {"id": 12, "name": "Producer", "job": "Producer", "department": "Production"},
+                    ],
+                },
+            },
+        })
+        result = await client.lookup_tmdb("Alien", "movie", "1979")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["matched_year"], 1979)
+        self.assertEqual(len([c for c in result["credits"] if c["roles"] == ["Lead actor"]]), 5)
+        self.assertTrue(any(c["name"] == "Ridley Scott" and c["roles"] == ["Director"] for c in result["credits"]))
+        self.assertTrue(any(c["name"] == "Dan O'Bannon" and c["roles"] == ["Writer"] for c in result["credits"]))
+        self.assertFalse(any(c["name"] == "Producer" for c in result["credits"]))
+        self.assertIn("IMDb:tt0078748", result["external_ids"])
+        detail_call = [call for call in client.calls if call[1] == detail_url][0]
+        self.assertEqual(detail_call[2]["params"]["api_key"], "test-key")
+
+    async def test_tmdb_multiple_exact_matches_are_ambiguous(self):
+        url = "https://api.themoviedb.org/3/search/movie"
+        client = FakeSourceClient({url: {"results": [
+            {"id": 1, "title": "Alien", "release_date": "1979-01-01"},
+            {"id": 2, "title": "Alien", "release_date": "1979-02-01"},
+        ]}})
+        result = await client.lookup_tmdb("Alien", "movie", "1979")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(len(result["candidates"]), 2)
+
+    async def test_open_library_deduplicates_editions_of_one_work(self):
+        url = "https://openlibrary.org/search.json"
+        row = {
+            "key": "/works/OL1W", "title": "Educated", "first_publish_year": 2018,
+            "author_name": ["Tara Westover"], "author_key": ["OL1A"],
+        }
+        client = FakeSourceClient({url: {"docs": [row, row, {"key": "/works/OL2W", "title": "Other", "first_publish_year": 2018}]}})
+        result = await client.lookup_open_library("Educated", "2018")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["credits"][0]["name"], "Tara Westover")
+        self.assertEqual(result["credits"][0]["external_id"], "Open Library:OL1A")
+
+    async def test_musicbrainz_release_group_artist_credit(self):
+        url = "https://musicbrainz.org/ws/2/release-group/"
+        client = FakeSourceClient({url: {"release-groups": [{
+            "id": "rg1", "title": "Ambiguous Desire", "first-release-date": "2025-01-01",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Test Artist", "artist": {"id": "a1", "name": "Test Artist"}}],
+        }]}})
+        result = await client.lookup_musicbrainz("Ambiguous Desire", "2025", "Album")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["credits"][0]["external_id"], "MusicBrainz:artist:a1")
+        self.assertEqual(result["external_ids"], ["MusicBrainz:release-group:rg1"])
+
+    async def test_crossref_exact_doi_and_orcid(self):
+        url = "https://api.crossref.org/works"
+        client = FakeSourceClient({url: {"message": {"items": [{
+            "DOI": "10.1000/test", "title": ["A Test Article"], "type": "journal-article",
+            "issued": {"date-parts": [[2020, 1, 1]]},
+            "author": [{"given": "Ada", "family": "Lovelace", "ORCID": "https://orcid.org/0000-0000-0000-0001"}],
+            "URL": "https://doi.org/10.1000/test",
+        }]}}})
+        result = await client.lookup_crossref("A Test Article", "2020", "article")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["credits"][0]["external_id"], "ORCID:0000-0000-0000-0001")
+        self.assertEqual(result["external_ids"], ["DOI:10.1000/test"])
+
+    async def test_wikidata_entity_and_creator_claims(self):
+        client = FakeWikidataClient()
+        result = await client.lookup_wikidata("Alien", "movie", "1979")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["source_id"], "Q1")
+        self.assertTrue(any(c["name"] == "Ridley Scott" and c["roles"] == ["Director"] for c in result["credits"]))
+        self.assertTrue(any(c["name"] == "Sigourney Weaver" and c["roles"] == ["Cast member"] for c in result["credits"]))
+        self.assertIn("IMDb:tt0078748", result["external_ids"])
+        director = next(c for c in result["credits"] if c["name"] == "Ridley Scott")
+        self.assertIn("IMDb:nm0000001", director["additional_external_ids"])
+
+    async def test_wikidata_mixed_adaptations_are_ambiguous(self):
+        client = FakeWikidataClient(ambiguous=True)
+        result = await client.lookup_wikidata("Waiting for Godot", "unknown", "")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(len(result["candidates"]), 2)
+
+
+class FakeWikidataClient(FakeSourceClient):
+    def __init__(self, ambiguous=False):
+        super().__init__({})
+        self.ambiguous = ambiguous
+
+    async def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        params = kwargs.get("params") or {}
+        if params.get("action") == "wbsearchentities":
+            if self.ambiguous:
+                return {"search": [
+                    {"id": "Q10", "label": "Waiting for Godot", "description": "play by Samuel Beckett"},
+                    {"id": "Q11", "label": "Waiting for Godot", "description": "television film"},
+                ]}
+            return {"search": [{"id": "Q1", "label": "Alien", "description": "1979 science fiction film"}]}
+        ids = (params.get("ids") or "").split("|")
+        if self.ambiguous:
+            return {"entities": {
+                qid: {"id": qid, "labels": {"en": {"value": "Waiting for Godot"}}, "claims": {}}
+                for qid in ids
+            }}
+        if "Q1" in ids:
+            return {"entities": {"Q1": {
+                "id": "Q1", "labels": {"en": {"value": "Alien"}},
+                "claims": {
+                    "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1979-05-25T00:00:00Z"}}}}],
+                    "P57": [{"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}],
+                    "P161": [{"mainsnak": {"datavalue": {"value": {"id": "Q3"}}}}],
+                    "P345": [{"mainsnak": {"datavalue": {"value": "tt0078748"}}}],
+                },
+            }}}
+        entities = {}
+        for qid in ids:
+            name = "Ridley Scott" if qid == "Q2" else "Sigourney Weaver"
+            entities[qid] = {
+                "id": qid, "labels": {"en": {"value": name}},
+                "claims": {"P345": [{"mainsnak": {"datavalue": {"value": "nm0000001" if qid == "Q2" else "nm0000002"}}}]},
+            }
+        return {"entities": entities}
+
+
+if __name__ == "__main__":
+    unittest.main()
