@@ -124,14 +124,21 @@ class CreditProcessor:
         seen.add(page_key)
         try:
             existing_logs = await self.notion.find_by_property("Creator Credit Log", "Event ID", event_id)
-            completed = [
-                row for row in existing_logs
-                if text_value(property_value((row.get("properties") or {}).get("Status"))) != "Failed"
-            ]
+            completed = []
+            for row in existing_logs:
+                properties = row.get("properties") or {}
+                status = text_value(property_value(properties.get("Status")))
+                notes = text_value(property_value(properties.get("Notes"))).lower()
+                temporary_review = status == "Review" and any(marker in notes for marker in (
+                    "was unavailable", "fallback failed", "processing failed", "source request failed", "online lookup failed",
+                ))
+                if status != "Failed" and not temporary_review:
+                    completed.append((row, status))
             if completed:
-                status = text_value(property_value((completed[0].get("properties") or {}).get("Status"))) or "Review"
+                row, status = completed[0]
+                status = status or "Review"
                 return self._result(
-                    page_id, database, page_title(completed[0], "Creator Credit Log"), status,
+                    page_id, database, page_title(row, "Creator Credit Log"), status,
                     notes="Event already processed; no duplicate writes.", duplicate=True,
                 )
 

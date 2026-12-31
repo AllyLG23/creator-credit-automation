@@ -225,6 +225,18 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(media_result["status"], "Skipped")
         self.assertEqual(sources.calls, [])
 
+    async def test_temporary_outage_review_is_retryable_but_ambiguity_is_not(self):
+        work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Alien", "Type": "Film"})
+        temporary_log = make_page("77777777-7777-4777-8777-777777777777", "Creator Credit Log", {"Entry": "Alien", "Status": "Review", "Event ID": "event-retry", "Notes": "MusicBrainz was unavailable; fallback requires review."})
+        permanent_log = make_page("88888888-8888-4888-8888-888888888888", "Creator Credit Log", {"Entry": "Alien", "Status": "Review", "Event ID": "event-permanent", "Notes": "Ambiguous adaptation."})
+        notion = FakeNotion([work])
+        notion.logs.extend([("event-retry", "Review", temporary_log), ("event-permanent", "Review", permanent_log)])
+        processor = CreditProcessor(notion, FakeSources(matched_result()), dry_run=True)
+        retry = await processor.process_page(work["id"], "Works", "event-retry")
+        permanent = await processor.process_page(work["id"], "Works", "event-permanent")
+        self.assertFalse(retry["duplicate"])
+        self.assertTrue(permanent["duplicate"])
+
     async def test_completed_event_is_idempotent(self):
         work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Alien", "Type": "Film"})
         log = make_page("77777777-7777-4777-8777-777777777777", "Creator Credit Log", {"Entry": "Alien", "Status": "Linked", "Event ID": "event-8"})
