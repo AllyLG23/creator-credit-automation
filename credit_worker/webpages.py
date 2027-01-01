@@ -259,6 +259,24 @@ def _parse_date_range(value: Any) -> tuple[date, date, str] | None:
         flags=re.I,
     )
     if not match:
+        same_month = re.search(
+            r"\b(\d{1,2})\s*-\s*(\d{1,2})\s+([A-Za-z]+)\s+((?:18|19|20)\d{2})\b",
+            text,
+            flags=re.I,
+        )
+        if same_month:
+            start_day, end_day, month, year_text = same_month.groups()
+            month_number = MONTHS.get(month.lower())
+            if month_number:
+                try:
+                    year = int(year_text)
+                    return (
+                        date(year, month_number, int(start_day)),
+                        date(year, month_number, int(end_day)),
+                        same_month.group(0),
+                    )
+                except ValueError:
+                    return None
         two_years = re.search(
             r"\b(\d{1,2})\s+([A-Za-z]+)\s+((?:18|19|20)\d{2})\s*-\s*(\d{1,2})\s+([A-Za-z]+)\s+((?:18|19|20)\d{2})\b",
             text,
@@ -378,15 +396,19 @@ def parse_bbc_credits(synopsis: str) -> tuple[list[dict], bool]:
     credits = []
     cast_count = 0
     in_production_team = False
+    credits_finished = False
     for raw in str(synopsis or "").splitlines():
         line = clean_text(raw)
         if not line:
+            continue
+        if credits_finished:
             continue
         if line.lower() == "production team:":
             in_production_team = True
             continue
         if line.startswith("A BBC Studios Production"):
             in_production_team = False
+            credits_finished = True
             continue
         if not in_production_team and (line.startswith("Written by ") or line.startswith("Dramatised by ") or line.startswith("Dramatized by ")):
             role_text, name = line.split(" by ", 1)
@@ -403,6 +425,9 @@ def parse_bbc_credits(synopsis: str) -> tuple[list[dict], bool]:
                     credits.append(credit)
             continue
         if in_production_team:
+            # Any non-credit line after the production team ends the credit block.
+            in_production_team = False
+            credits_finished = True
             continue
         if line.startswith("With "):
             names = split_people(line[5:])

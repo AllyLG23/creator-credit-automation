@@ -56,7 +56,8 @@ def bbc_payload(cast_names=None):
             "Technical Producers: Keith Graham, Peter Ringrose, Andrew Garrett and Sam Dickinson",
             "Assistant Producer: Ben Hollands",
             "A BBC Studios Production for Radio 4",
-            "Narrative text follows and is not a credit.",
+            "With economies struggling, countries re-arming and a harder edge to political discourse, this is not a cast list.",
+            "Narrative character ….. not a person",
         ]
     )
     return {
@@ -127,7 +128,7 @@ def old_vic_html(include_dates=True):
         f"<h3>{name}</h3><p>{role}</p><p>Theatre includes: Example production.</p>"
         for name, role in people
     )
-    dates = "<p>1 Oct - 31 Oct 2026</p>" if include_dates else ""
+    dates = "<p>In Person 01–31 Oct 2026</p>" if include_dates else ""
     return f"""
     <html><head><title>Martin Guerre - Old Vic Theatre</title></head><body>
       <h1>Martin Guerre</h1>{dates}<p>The Old Vic Theatre, London</p>
@@ -156,6 +157,8 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(credits["Tracey Neale"], ["Producer", "Director"])
         self.assertIn("BBC:programme:m0034lxc", result["external_ids"])
         self.assertIn("BBC:programme:m0034lxd", result["external_ids"])
+        self.assertFalse(any("economies struggling" in name for name in credits))
+        self.assertNotIn("not a person", credits)
 
     async def test_bbc_wrong_year_and_channel_are_review_only(self):
         url = "https://www.bbc.co.uk/programmes/m0034lxc"
@@ -223,6 +226,16 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(credits["Matthew Warchus"], ["Director"])
         self.assertNotIn("Rob Howell", credits)
         self.assertNotIn("Lizzi Gee", credits)
+
+    async def test_old_vic_repeated_month_date_range_is_accepted(self):
+        url = "https://www.oldvictheatre.com/stage/martin-guerre/"
+        html = old_vic_html().replace("01–31 Oct 2026", "1 Oct - 31 Oct 2026")
+        client = FakeWebPageClient(text_responses={url: html})
+        result = await client.lookup(
+            "Martin Guerre", "Musical", url, year_constraint="2026", venue="Old Vic"
+        )
+        self.assertEqual(result["status"], "matched")
+        self.assertIn("1 Oct - 31 Oct 2026", result["notes"])
 
     async def test_old_vic_missing_date_keeps_extracted_credits_review_only(self):
         url = "https://www.oldvictheatre.com/stage/martin-guerre/"

@@ -71,6 +71,8 @@ def _public_lookup(result: dict) -> dict:
                 "name": credit.get("name"),
                 "roles": credit.get("roles"),
                 "external_id": credit.get("external_id"),
+                "auto_link": credit.get("auto_link", True),
+                "review_reason": credit.get("review_reason", ""),
             }
             for credit in result.get("credits", [])
         ],
