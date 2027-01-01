@@ -132,7 +132,15 @@ def _notion_text(value: Any) -> str:
 def webpage_input_from_notion_page(page: dict, database: str) -> dict:
     """Build conservative webpage constraints from a Notion page without writing."""
     properties = page.get("properties") or {}
+    title = notion_page_title(page, database)
     type_text = _notion_text(property_value(properties.get(TYPE_PROPERTY.get(database, ""))))
+    descriptor_match = re.search(r"\(([^()]+)\)\s*$", title)
+    if descriptor_match:
+        descriptor = clean_text(descriptor_match.group(1))
+        normalized_descriptor = normalize_title(descriptor)
+        radio_descriptor = re.fullmatch(r"radio(?: \d+)? (?:drama|play)", normalized_descriptor)
+        if normalized_descriptor in TITLE_DESCRIPTORS or radio_descriptor:
+            type_text = ", ".join(item for item in (type_text, descriptor) if item)
     date_value = property_value(properties.get(DATE_PROPERTY.get(database, ""))) or {}
     date_start = clean_text(date_value.get("start") if isinstance(date_value, dict) else "")
     year_constraint = ""
@@ -144,14 +152,20 @@ def webpage_input_from_notion_page(page: dict, database: str) -> dict:
     radio_match = re.search(r"\bradio\s*(\d+)(?:\s+(extra))?\b", normalize_title(type_text))
     if radio_match:
         channel = f"BBC Radio {radio_match.group(1)}{' Extra' if radio_match.group(2) else ''}"
+    venue = _notion_text(property_value(properties.get("Venue")))
+    tags = normalize_title(_notion_text(property_value(properties.get("Tags"))))
+    if not venue and re.search(r"\bold vic\b", tags):
+        venue = "Old Vic Theatre"
+    elif not venue and "southwark playhouse" in tags:
+        venue = "Southwark Playhouse"
     return {
-        "title": notion_page_title(page, database),
+        "title": title,
         "media_type": type_text,
         "url": _notion_text(property_value(properties.get("Source URL"))),
         "year_constraint": year_constraint,
         # Media dates can be reflection dates, so only Events uses an exact date constraint.
         "event_date": date_start[:10] if database == "Events to attend" else "",
-        "venue": _notion_text(property_value(properties.get("Venue"))),
+        "venue": venue,
         "channel": channel,
     }
 

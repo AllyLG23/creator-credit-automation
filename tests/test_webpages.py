@@ -279,17 +279,31 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         page = {
             "properties": {
                 "Title": {"type": "title", "title": [{"plain_text": "Les Miserables (Radio 4 Drama)"}]},
-                "Activity type": {"type": "rich_text", "rich_text": [{"plain_text": "Radio 4 Drama"}]},
+                "Activity type": {"type": "rich_text", "rich_text": []},
                 "Date": {"type": "date", "date": {"start": "2026-11-22", "end": None}},
                 "Source URL": {"type": "url", "url": "https://www.bbc.co.uk/programmes/m0034lxc"},
             }
         }
         constraints = webpage_input_from_notion_page(page, "Media & Events log")
         self.assertEqual(constraints["title"], "Les Miserables (Radio 4 Drama)")
+        self.assertEqual(constraints["media_type"], "Radio 4 Drama")
         self.assertEqual(constraints["year_constraint"], "2026")
         self.assertEqual(constraints["event_date"], "")
         self.assertEqual(constraints["channel"], "BBC Radio 4")
         self.assertEqual(constraints["url"], "https://www.bbc.co.uk/programmes/m0034lxc")
+
+    def test_notion_media_page_uses_only_allowlisted_venue_tags(self):
+        page = {
+            "properties": {
+                "Title": {"type": "title", "title": [{"plain_text": "Nero"}]},
+                "Activity type": {"type": "rich_text", "rich_text": [{"plain_text": "Play"}]},
+                "Tags": {"type": "rich_text", "rich_text": [{"plain_text": "Southwark Playhouse, musical"}]},
+                "Date": {"type": "date", "date": {"start": "2026-11-22", "end": None}},
+            }
+        }
+        constraints = webpage_input_from_notion_page(page, "Media & Events log")
+        self.assertEqual(constraints["venue"], "Southwark Playhouse")
+        self.assertEqual(constraints["year_constraint"], "2026")
 
     def test_notion_event_page_uses_exact_date_and_venue(self):
         page = {
