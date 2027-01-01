@@ -10,7 +10,7 @@ from .config import DATA_SOURCES, TARGET_DATABASES
 from .notion import NotionClient, normalize_id, page_database
 from .processor import CreditProcessor
 from .sources import SourceClient
-from .webpages import WebPageClient
+from .webpages import WebPageClient, webpage_input_from_notion_page
 
 
 class BackfillBatchInput(BaseModel):
@@ -40,6 +40,12 @@ class WebpageCheckInput(BaseModel):
     event_date: str = ""
     venue: str = ""
     channel: str = ""
+
+
+class NotionWebpageCheckInput(BaseModel):
+    mode: Literal["read_only"] = "read_only"
+    page_id: str
+    database: str
 
 
 class WebhookInput(BaseModel):
@@ -198,6 +204,62 @@ async def check_webpage_credits(input: WebpageCheckInput) -> dict:
         "dry_run": True,
         "notion_writes": 0,
         "input": input.model_dump(),
+        "lookup": _public_lookup(result),
+    }
+
+
+@workflows.activity(
+    start_to_close_timeout=timedelta(minutes=8),
+    retry_policy_max_attempts=1,
+)
+async def check_notion_webpage_credits(input: NotionWebpageCheckInput) -> dict:
+    """Read one Notion page and its explicit source page; never write Notion."""
+    if input.database not in TARGET_DATABASES:
+        raise ValueError(f"Unsupported database: {input.database}")
+    async with NotionClient() as notion:
+        page = await notion.retrieve(input.page_id)
+        actual_database = page_database(page)
+        if actual_database != input.database:
+            return {
+                "ok": False,
+                "matched": False,
+                "mode": "read_only",
+                "dry_run": True,
+                "notion_writes": 0,
+                "error": f"Page is in {actual_database}, not {input.database}.",
+            }
+        constraints = webpage_input_from_notion_page(page, input.database)
+    if not constraints["url"]:
+        return {
+            "ok": False,
+            "matched": False,
+            "mode": "read_only",
+            "dry_run": True,
+            "notion_writes": 0,
+            "page_id": normalize_id(input.page_id),
+            "database": input.database,
+            "constraints": constraints,
+            "error": "Source URL is blank. Add an explicit allowlisted webpage URL before checking.",
+        }
+    async with WebPageClient() as client:
+        result = await client.lookup(
+            constraints["title"],
+            constraints["media_type"],
+            constraints["url"],
+            year_constraint=constraints["year_constraint"],
+            event_date=constraints["event_date"],
+            venue=constraints["venue"],
+            channel=constraints["channel"],
+        )
+    return {
+        "ok": result.get("status") != "error",
+        "matched": result.get("status") == "matched",
+        "mode": "read_only",
+        "dry_run": True,
+        "notion_writes": 0,
+        "page_id": normalize_id(input.page_id),
+        "database": input.database,
+        "constraints": constraints,
         "lookup": _public_lookup(result),
     }
 

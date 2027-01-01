@@ -11,10 +11,12 @@ from ..config import TARGET_DATABASES
 with workflows.workflow.unsafe.imports_passed_through():
     from ..activities import (
         BackfillBatchInput,
+        NotionWebpageCheckInput,
         SinglePageInput,
         SourceCheckInput,
         WebhookInput,
         WebpageCheckInput,
+        check_notion_webpage_credits,
         check_online_sources,
         check_webpage_credits,
         handle_notion_webhook,
@@ -50,6 +52,13 @@ class CreatorCreditWebpageCheck:
     @workflows.workflow.entrypoint
     async def run(self, input: WebpageCheckInput) -> dict:
         return await check_webpage_credits(input)
+
+
+@workflows.workflow.define(name="creator-credit-notion-webpage-check")
+class CreatorCreditNotionWebpageCheck:
+    @workflows.workflow.entrypoint
+    async def run(self, input: NotionWebpageCheckInput) -> dict:
+        return await check_notion_webpage_credits(input)
 
 
 @workflows.workflow.define(name="creator-credit-process-page")

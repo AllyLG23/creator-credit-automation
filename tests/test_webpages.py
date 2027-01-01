@@ -16,6 +16,7 @@ from credit_worker.webpages import (
     WebPageClient,
     clean_webpage_title,
     parse_bbc_credits,
+    webpage_input_from_notion_page,
     webpage_kind,
 )
 
@@ -273,6 +274,38 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "ambiguous")
         self.assertIn("year or exact date is required", result["notes"])
         self.assertEqual(client.calls, [])
+
+    def test_notion_media_page_builds_radio_constraints_without_exact_date(self):
+        page = {
+            "properties": {
+                "Title": {"type": "title", "title": [{"plain_text": "Les Miserables (Radio 4 Drama)"}]},
+                "Activity type": {"type": "rich_text", "rich_text": [{"plain_text": "Radio 4 Drama"}]},
+                "Date": {"type": "date", "date": {"start": "2026-11-22", "end": None}},
+                "Source URL": {"type": "url", "url": "https://www.bbc.co.uk/programmes/m0034lxc"},
+            }
+        }
+        constraints = webpage_input_from_notion_page(page, "Media & Events log")
+        self.assertEqual(constraints["title"], "Les Miserables (Radio 4 Drama)")
+        self.assertEqual(constraints["year_constraint"], "2026")
+        self.assertEqual(constraints["event_date"], "")
+        self.assertEqual(constraints["channel"], "BBC Radio 4")
+        self.assertEqual(constraints["url"], "https://www.bbc.co.uk/programmes/m0034lxc")
+
+    def test_notion_event_page_uses_exact_date_and_venue(self):
+        page = {
+            "properties": {
+                "Event": {"type": "title", "title": [{"plain_text": "Martin Guerre"}]},
+                "Genre": {"type": "rich_text", "rich_text": [{"plain_text": "Musical"}]},
+                "Start date": {"type": "date", "date": {"start": "2026-10-15T19:30:00+01:00", "end": None}},
+                "Venue": {"type": "rich_text", "rich_text": [{"plain_text": "Old Vic Theatre"}]},
+                "Source URL": {"type": "url", "url": "https://www.oldvictheatre.com/stage/martin-guerre/"},
+            }
+        }
+        constraints = webpage_input_from_notion_page(page, "Events to attend")
+        self.assertEqual(constraints["year_constraint"], "2026")
+        self.assertEqual(constraints["event_date"], "2026-10-15")
+        self.assertEqual(constraints["venue"], "Old Vic Theatre")
+        self.assertEqual(constraints["media_type"], "Musical")
 
     def test_title_descriptors_and_source_rate_limits(self):
         self.assertEqual(clean_webpage_title("Les Miserables (Radio 4 Drama)"), ("Les Miserables", None))

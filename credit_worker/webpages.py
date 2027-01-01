@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .config import DATE_PROPERTY, TYPE_PROPERTY, YEAR_PROPERTY
 from .matching import (
     candidate_year,
     clean_lookup_title,
@@ -19,6 +20,7 @@ from .matching import (
     normalize_title,
     year_matches,
 )
+from .notion import page_title as notion_page_title, property_value
 from .sources import lookup_result
 
 MAX_CAST_CREDITS = 10
@@ -117,6 +119,41 @@ def webpage_kind(value: Any) -> str:
     if words & STAGE_WORDS or "cabaret" in words or "stand up comedy" in normalized:
         return "stage"
     return ""
+
+
+def _notion_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return clean_text(value.get("start") or value.get("end"))
+    if isinstance(value, list):
+        return ", ".join(clean_text(item) for item in value if clean_text(item))
+    return clean_text(value)
+
+
+def webpage_input_from_notion_page(page: dict, database: str) -> dict:
+    """Build conservative webpage constraints from a Notion page without writing."""
+    properties = page.get("properties") or {}
+    type_text = _notion_text(property_value(properties.get(TYPE_PROPERTY.get(database, ""))))
+    date_value = property_value(properties.get(DATE_PROPERTY.get(database, ""))) or {}
+    date_start = clean_text(date_value.get("start") if isinstance(date_value, dict) else "")
+    year_constraint = ""
+    if database in YEAR_PROPERTY:
+        year_constraint = _notion_text(property_value(properties.get(YEAR_PROPERTY[database])))
+    if not year_constraint and re.match(r"^(?:18|19|20)\d{2}", date_start):
+        year_constraint = date_start[:4]
+    channel = ""
+    radio_match = re.search(r"\bradio\s*(\d+)(?:\s+(extra))?\b", normalize_title(type_text))
+    if radio_match:
+        channel = f"BBC Radio {radio_match.group(1)}{' Extra' if radio_match.group(2) else ''}"
+    return {
+        "title": notion_page_title(page, database),
+        "media_type": type_text,
+        "url": _notion_text(property_value(properties.get("Source URL"))),
+        "year_constraint": year_constraint,
+        # Media dates can be reflection dates, so only Events uses an exact date constraint.
+        "event_date": date_start[:10] if database == "Events to attend" else "",
+        "venue": _notion_text(property_value(properties.get("Venue"))),
+        "channel": channel,
+    }
 
 
 def roles_from_label(value: Any) -> list[str]:
