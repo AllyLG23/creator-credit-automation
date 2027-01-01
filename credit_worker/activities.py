@@ -10,6 +10,7 @@ from .config import DATA_SOURCES, TARGET_DATABASES
 from .notion import NotionClient, normalize_id, page_database
 from .processor import CreditProcessor
 from .sources import SourceClient
+from .webpages import WebPageClient
 
 
 class BackfillBatchInput(BaseModel):
@@ -28,6 +29,17 @@ class SinglePageInput(BaseModel):
 
 class SourceCheckInput(BaseModel):
     mode: Literal["read_only"] = "read_only"
+
+
+class WebpageCheckInput(BaseModel):
+    mode: Literal["read_only"] = "read_only"
+    title: str
+    media_type: str
+    url: str
+    year_constraint: str = ""
+    event_date: str = ""
+    venue: str = ""
+    channel: str = ""
 
 
 class WebhookInput(BaseModel):
@@ -158,6 +170,33 @@ async def check_online_sources(input: SourceCheckInput) -> dict:
         "mode": "read_only",
         "notion": notion_schema,
         "sources": checks,
+    }
+
+
+@workflows.activity(
+    start_to_close_timeout=timedelta(minutes=8),
+    retry_policy_max_attempts=1,
+)
+async def check_webpage_credits(input: WebpageCheckInput) -> dict:
+    """Fetch one explicit allowlisted page; never reads or writes Notion."""
+    async with WebPageClient() as client:
+        result = await client.lookup(
+            input.title,
+            input.media_type,
+            input.url,
+            year_constraint=input.year_constraint,
+            event_date=input.event_date,
+            venue=input.venue,
+            channel=input.channel,
+        )
+    return {
+        "ok": result.get("status") != "error",
+        "matched": result.get("status") == "matched",
+        "mode": "read_only",
+        "dry_run": True,
+        "notion_writes": 0,
+        "input": input.model_dump(),
+        "lookup": _public_lookup(result),
     }
 
 

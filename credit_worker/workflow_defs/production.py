@@ -14,7 +14,9 @@ with workflows.workflow.unsafe.imports_passed_through():
         SinglePageInput,
         SourceCheckInput,
         WebhookInput,
+        WebpageCheckInput,
         check_online_sources,
+        check_webpage_credits,
         handle_notion_webhook,
         process_backfill_batch,
         process_single_page,
@@ -41,6 +43,13 @@ class CreatorCreditSourceCheck:
     @workflows.workflow.entrypoint
     async def run(self, input: SourceCheckInput) -> dict:
         return await check_online_sources(input)
+
+
+@workflows.workflow.define(name="creator-credit-webpage-check")
+class CreatorCreditWebpageCheck:
+    @workflows.workflow.entrypoint
+    async def run(self, input: WebpageCheckInput) -> dict:
+        return await check_webpage_credits(input)
 
 
 @workflows.workflow.define(name="creator-credit-process-page")
