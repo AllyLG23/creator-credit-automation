@@ -1,4 +1,5 @@
 import asyncio
+import html as html_lib
 import json
 import re
 import time
@@ -258,7 +259,26 @@ def _parse_date_range(value: Any) -> tuple[date, date, str] | None:
         flags=re.I,
     )
     if not match:
-        return None
+        two_years = re.search(
+            r"\b(\d{1,2})\s+([A-Za-z]+)\s+((?:18|19|20)\d{2})\s*-\s*(\d{1,2})\s+([A-Za-z]+)\s+((?:18|19|20)\d{2})\b",
+            text,
+            flags=re.I,
+        )
+        if not two_years:
+            return None
+        start_day, start_month, start_year, end_day, end_month, end_year = two_years.groups()
+        start_month_number = MONTHS.get(start_month.lower())
+        end_month_number = MONTHS.get(end_month.lower())
+        if not start_month_number or not end_month_number:
+            return None
+        try:
+            return (
+                date(int(start_year), start_month_number, int(start_day)),
+                date(int(end_year), end_month_number, int(end_day)),
+                two_years.group(0),
+            )
+        except ValueError:
+            return None
     start_day, start_month, end_day, end_month, year_text = match.groups()
     start_month_number = MONTHS.get(start_month.lower())
     end_month_number = MONTHS.get(end_month.lower())
@@ -274,12 +294,32 @@ def _parse_date_range(value: Any) -> tuple[date, date, str] | None:
     return start, end, match.group(0)
 
 
-def _production_dates(lines: list[dict]) -> list[tuple[date, date, str]]:
+def _production_dates(lines: list[dict], html: str = "") -> list[tuple[date, date, str]]:
     found = []
     for item in lines:
         parsed = _parse_date_range(item["text"])
         if parsed and parsed not in found:
             found.append(parsed)
+        iso_range = re.search(r"\b((?:18|19|20)\d{2}-\d{2}-\d{2})\s*(?:-|–|—|\bto\b)\s*((?:18|19|20)\d{2}-\d{2}-\d{2})\b", item["text"])
+        if iso_range:
+            try:
+                parsed_iso = (date.fromisoformat(iso_range.group(1)), date.fromisoformat(iso_range.group(2)), iso_range.group(0))
+            except ValueError:
+                parsed_iso = None
+            if parsed_iso and parsed_iso not in found:
+                found.append(parsed_iso)
+    if html:
+        normalized_html = html_lib.unescape(html).replace('\\"', '"')
+        starts = re.findall(r"[\"']?startDate[\"']?\s*:\s*[\"']?((?:18|19|20)\d{2}-\d{2}-\d{2})", normalized_html, flags=re.I)
+        ends = re.findall(r"[\"']?endDate[\"']?\s*:\s*[\"']?((?:18|19|20)\d{2}-\d{2}-\d{2})", normalized_html, flags=re.I)
+        if starts and len(starts) == len(ends):
+            for start_text, end_text in zip(starts, ends):
+                try:
+                    parsed_structured = (date.fromisoformat(start_text), date.fromisoformat(end_text), f"{start_text} to {end_text}")
+                except ValueError:
+                    continue
+                if parsed_structured not in found:
+                    found.append(parsed_structured)
     return found
 
 
@@ -314,12 +354,24 @@ def _credit(name: Any, roles: list[str]) -> dict | None:
 
 
 def _limited_credits(credits: list[dict]) -> tuple[list[dict], bool, int]:
+    """Keep every extracted credit visible, but disable automatic links beyond caps."""
     cast = [item for item in credits if any(role in {"Cast member", "Lead actor"} for role in item.get("roles", []))]
     other = [item for item in credits if item not in cast]
-    cast_truncated = len(cast) > MAX_CAST_CREDITS
-    limited = other + cast[:MAX_CAST_CREDITS]
-    limited, total_truncated = dedupe_credits(limited, limit=MAX_TOTAL_CREDITS)
-    return limited, cast_truncated or total_truncated, max(0, len(cast) - MAX_CAST_CREDITS)
+    limited, _ = dedupe_credits(other + cast, limit=100)
+    cast_seen = 0
+    truncated = False
+    for index, credit in enumerate(limited):
+        is_cast = any(role in {"Cast member", "Lead actor"} for role in credit.get("roles", []))
+        if is_cast:
+            cast_seen += 1
+        over_cast_cap = is_cast and cast_seen > MAX_CAST_CREDITS
+        over_total_cap = index >= MAX_TOTAL_CREDITS
+        if over_cast_cap or over_total_cap:
+            credit["auto_link"] = False
+            credit["review_reason"] = "Credit exceeds the automatic import cap; review it before linking."
+            truncated = True
+    omitted_cast = max(0, cast_seen - MAX_CAST_CREDITS)
+    return limited, truncated, omitted_cast
 
 
 def parse_bbc_credits(synopsis: str) -> tuple[list[dict], bool]:
@@ -409,11 +461,16 @@ def parse_company_credits(lines: list[dict]) -> tuple[list[dict], bool]:
                 credits.append(credit)
     # Repeat the explicit header credits, then deduplicate against The Company.
     for item in lines[:start]:
+        if not item["level"] or len(item["text"]) > 140:
+            continue
         match = re.match(r"^(.+?)\s+by\s+(.+)$", item["text"], flags=re.I)
         if not match:
             continue
-        roles = roles_from_label(match.group(1))
-        credit = _credit(match.group(2), roles)
+        label, name = match.groups()
+        if len(label) > 60 or len(name) > 80 or re.search(r"[.!?;]", name) or " by " in name.lower():
+            continue
+        roles = roles_from_label(label)
+        credit = _credit(name, roles)
         if credit:
             credits.append(credit)
     limited, truncated, omitted_cast = _limited_credits(credits)
@@ -614,7 +671,7 @@ class WebPageClient:
         if not _venue_matches(lines, html, venue):
             return lookup_result("Southwark Playhouse", "ambiguous", notes=f"Venue {venue} was not verified on the Southwark page.")
         credits, truncated = parse_company_credits(lines)
-        date_ok, date_note = _date_check(_production_dates(lines), constraint, event_date)
+        date_ok, date_note = _date_check(_production_dates(lines, html), constraint, event_date)
         external_ids = [f"Southwark Playhouse:production:{slug}"]
         if not date_ok:
             return lookup_result(
@@ -628,7 +685,7 @@ class WebPageClient:
         return lookup_result(
             "Southwark Playhouse", "matched", source_url=source_url, source_id=slug,
             matched_title=matched_title or title,
-            matched_year=candidate_year(_production_dates(lines)[0][2]), credits=credits,
+            matched_year=candidate_year(_production_dates(lines, html)[0][2]), credits=credits,
             external_ids=external_ids, notes=notes, partial=truncated,
         )
 
@@ -646,7 +703,7 @@ class WebPageClient:
         if not _venue_matches(lines, html, venue):
             return lookup_result("Old Vic Theatre", "ambiguous", notes=f"Venue {venue} was not verified on the Old Vic page.")
         credits, truncated = parse_old_vic_credits(lines)
-        date_ok, date_note = _date_check(_production_dates(lines), constraint, event_date)
+        date_ok, date_note = _date_check(_production_dates(lines, html), constraint, event_date)
         external_ids = [f"Old Vic Theatre:production:{slug}"]
         if not date_ok:
             return lookup_result(
@@ -660,6 +717,6 @@ class WebPageClient:
         return lookup_result(
             "Old Vic Theatre", "matched", source_url=source_url, source_id=slug,
             matched_title=matched_title or title,
-            matched_year=candidate_year(_production_dates(lines)[0][2]), credits=credits,
+            matched_year=candidate_year(_production_dates(lines, html)[0][2]), credits=credits,
             external_ids=external_ids, notes=notes, partial=truncated,
         )

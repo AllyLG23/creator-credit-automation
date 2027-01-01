@@ -102,6 +102,7 @@ def southwark_html(cast_count=12, include_dates=True):
       <h5>Book and Lyrics by Steven Sater</h5>
       <p>Music by Duncan Sheik</p>
       {dates}
+      <p>Andrew Barth Feldman will star with book and lyrics by Tony Award® winner Steven Sater, music by Tony Award® winner Duncan Sheik, and directed by acclaimed director Lindsay Posner.</p>
       <h2>The Company</h2>
       {''.join(company)}
       <h2>How to find us</h2>
@@ -170,7 +171,10 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         credits, truncated = parse_bbc_credits("\n".join(f"Role {index} ….. {name}" for index, name in enumerate(names)))
         cast = [credit for credit in credits if credit["roles"] == ["Cast member"]]
         self.assertTrue(truncated)
-        self.assertEqual(len(cast), 10)
+        self.assertEqual(len(cast), 12)
+        self.assertEqual(len([credit for credit in cast if credit["auto_link"]]), 10)
+        self.assertEqual(len([credit for credit in cast if not credit["auto_link"]]), 2)
+        self.assertTrue(all(credit["review_reason"] for credit in cast if not credit["auto_link"]))
 
     async def test_southwark_company_credits_and_attendance_date(self):
         url = "https://southwarkplayhouse.co.uk/productions/nero/"
@@ -188,6 +192,7 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(credits["Duncan Sheik"], ["Composer"])
         self.assertEqual(credits["Lindsay Posner"], ["Director"])
         self.assertNotIn("Robbie Butler", credits)
+        self.assertFalse(any(name.startswith("Tony Award") for name in credits))
         self.assertEqual(result["source_id"], "nero")
 
     async def test_southwark_outside_production_run_is_review_only(self):
@@ -226,6 +231,17 @@ class WebpageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "ambiguous")
         self.assertTrue(result["credits"])
         self.assertIn("review-only", result["notes"])
+
+    async def test_structured_iso_production_dates_are_accepted(self):
+        url = "https://www.oldvictheatre.com/stage/martin-guerre/"
+        html = old_vic_html(include_dates=False).replace(
+            "<body>",
+            '<body><script type="application/ld+json">{"startDate":"2026-10-01","endDate":"2026-10-31"}</script>',
+        )
+        client = FakeWebPageClient(text_responses={url: html})
+        result = await client.lookup("Martin Guerre", "Musical", url, year_constraint="2026", venue="Old Vic")
+        self.assertEqual(result["status"], "matched")
+        self.assertIn("2026-10-01 to 2026-10-31", result["notes"])
 
     async def test_fullhouse_is_not_fetched_without_a_dedicated_adapter(self):
         client = FakeWebPageClient()
