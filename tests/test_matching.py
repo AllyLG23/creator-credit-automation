@@ -93,7 +93,13 @@ class MatchingTests(unittest.TestCase):
         related = creator_resolution_decision([], unrelated, {"b"}, credit)
         self.assertEqual(related["action"], "use_and_stamp")
         stamped = [{"id": "B", "external_ids": "TMDB:9"}]
-        self.assertEqual(creator_resolution_decision([], stamped, {"b"}, credit)["action"], "review")
+        stamped_related = creator_resolution_decision([], stamped, {"b"}, credit)
+        self.assertEqual(stamped_related["action"], "review")
+        self.assertIn("already linked Creator has external IDs", stamped_related["reason"])
+        self.assertNotIn("not already linked", stamped_related["reason"])
+        stamped_unrelated = creator_resolution_decision([], stamped, set(), credit)
+        self.assertEqual(stamped_unrelated["action"], "review")
+        self.assertIn("with external IDs", stamped_unrelated["reason"])
         self.assertEqual(creator_resolution_decision([], [], set(), credit)["action"], "create")
         self.assertEqual(creator_resolution_decision([], unrelated + unrelated, set(), credit)["action"], "review")
 

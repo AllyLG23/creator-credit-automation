@@ -357,12 +357,16 @@ def creator_resolution_decision(
         creator = name_matches[0]
         creator_id = str(creator.get("id", "")).lower()
         has_external_ids = bool(clean_text(creator.get("external_ids")))
-        if not has_external_ids and creator_id in {item.lower() for item in target_creator_ids}:
+        already_linked = creator_id in {item.lower() for item in target_creator_ids}
+        if not has_external_ids and already_linked:
             return {"action": "use_and_stamp", "creator": creator}
-        return {
-            "action": "review",
-            "reason": "An existing Creator has this name but is not already linked to this target; identity needs review.",
-        }
+        if has_external_ids and already_linked:
+            reason = "The already linked Creator has external IDs, but this credit has no matching external ID; identity and role merging need review."
+        elif has_external_ids:
+            reason = "An existing Creator with external IDs has this name but is not already linked to this target; identity needs review."
+        else:
+            reason = "An existing Creator has this name but is not already linked to this target; identity needs review."
+        return {"action": "review", "reason": reason}
     return {"action": "create"}
 
 
