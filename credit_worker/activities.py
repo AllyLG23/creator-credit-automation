@@ -6,9 +6,9 @@ from typing import Any, Literal
 import mistralai.workflows as workflows
 from pydantic import BaseModel, ConfigDict, Field
 
-from .config import DATA_SOURCES, TARGET_DATABASES
+from .config import DATA_SOURCES, EVENT_VERSION_PATTERN, TARGET_DATABASES
 from .notion import NotionClient, normalize_id, page_database
-from .processor import CreditProcessor
+from .processor import CreditProcessor, backfill_event_id
 from .sources import SourceClient
 from .webpages import WebPageClient, webpage_input_from_notion_page
 
@@ -18,6 +18,7 @@ class BackfillBatchInput(BaseModel):
     cursor: str | None = None
     limit: int = Field(default=10, ge=1, le=25)
     dry_run: bool = True
+    event_version: str = Field(default="v1", pattern=EVENT_VERSION_PATTERN)
 
 
 class SinglePageInput(BaseModel):
@@ -102,11 +103,12 @@ async def process_backfill_batch(input: BackfillBatchInput) -> dict:
         results = []
         for page in payload.get("results", []):
             page_id = normalize_id(page.get("id"))
-            event_id = f"backfill:v1:{page_id}"
+            event_id = backfill_event_id(page_id, input.event_version)
             results.append(await processor.process_page(page_id, input.database, event_id))
         return {
             "database": input.database,
             "dry_run": input.dry_run,
+            "event_version": input.event_version,
             "processed": len(results),
             "counts": _counts(results),
             "has_more": bool(payload.get("has_more")),

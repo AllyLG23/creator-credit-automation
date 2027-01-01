@@ -1,4 +1,5 @@
 NOTION_VERSION = "2025-09-03"
+EVENT_VERSION_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
 DATA_SOURCES = {
     "Works": "447edb02-c460-81a2-a7f4-000bf3c26774",

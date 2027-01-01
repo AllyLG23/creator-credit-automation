@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from .config import (
     CREATOR_RELATION_PROPERTY,
     DATA_SOURCES,
     DATE_PROPERTY,
+    EVENT_VERSION_PATTERN,
     TITLE_PROPERTY,
     TYPE_PROPERTY,
     WORK_RELATION_PROPERTY,
@@ -54,6 +56,13 @@ NON_CREATIVE_WORDS = {
     "trip",
     "walking",
 }
+
+
+def backfill_event_id(page_id: str, event_version: str = "v1") -> str:
+    """Build a stable, versioned idempotency key for one backfilled page."""
+    if not re.fullmatch(EVENT_VERSION_PATTERN, event_version):
+        raise ValueError("event_version must be 1-64 letters, digits, dots, underscores, or hyphens")
+    return f"backfill:{event_version}:{normalize_id(page_id)}"
 
 
 def text_value(value: Any) -> str:

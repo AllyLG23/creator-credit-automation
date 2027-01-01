@@ -13,7 +13,7 @@ except ModuleNotFoundError:
 
 from credit_worker.config import DATA_SOURCES
 from credit_worker.notion import normalize_id
-from credit_worker.processor import CreditProcessor
+from credit_worker.processor import CreditProcessor, backfill_event_id
 from credit_worker.sources import lookup_result
 
 
@@ -149,6 +149,14 @@ def matched_result(name="Ridley Scott", external_id="TMDB:person:1"):
 
 
 class ProcessorTests(unittest.IsolatedAsyncioTestCase):
+    def test_backfill_event_id_is_versioned_and_stable(self):
+        page_id = "11111111-1111-4111-8111-111111111111"
+        self.assertEqual(backfill_event_id(page_id), f"backfill:v1:{page_id}")
+        self.assertEqual(backfill_event_id(page_id, "v2"), f"backfill:v2:{page_id}")
+        self.assertEqual(backfill_event_id(page_id.upper(), "audit-2027.01"), f"backfill:audit-2027.01:{page_id}")
+        with self.assertRaises(ValueError):
+            backfill_event_id(page_id, "bad version")
+
     async def test_dry_run_plan_makes_no_writes(self):
         work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Alien", "Type": "Film", "Year": "1979", "Creators": []})
         notion = FakeNotion([work])

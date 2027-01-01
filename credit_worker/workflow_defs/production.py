@@ -4,7 +4,7 @@ from typing import Any
 import mistralai.workflows as workflows
 from pydantic import BaseModel, Field
 
-from ..config import TARGET_DATABASES
+from ..config import EVENT_VERSION_PATTERN, TARGET_DATABASES
 
 # Activity modules perform all network and Notion I/O outside the deterministic
 # workflow sandbox. Only their function calls are made from workflow code.
@@ -30,6 +30,7 @@ class BackfillInput(BaseModel):
     batch_size: int = Field(default=10, ge=1, le=25)
     max_batches_per_database: int = Field(default=100, ge=1, le=500)
     dry_run: bool = True
+    event_version: str = Field(default="v1", pattern=EVENT_VERSION_PATTERN)
     cursors: dict[str, str | None] = Field(default_factory=dict)
 
 
@@ -93,6 +94,7 @@ class CreatorCreditBackfill:
                     cursor=cursor,
                     limit=input.batch_size,
                     dry_run=input.dry_run,
+                    event_version=input.event_version,
                 ))
                 batches += 1
                 processed += batch["processed"]
@@ -115,6 +117,7 @@ class CreatorCreditBackfill:
             }
         return {
             "dry_run": input.dry_run,
+            "event_version": input.event_version,
             "processed": total_processed,
             "counts": dict(sorted(total_counts.items())),
             "databases": summary,
