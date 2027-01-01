@@ -22,6 +22,7 @@ from .matching import (
 )
 from .notion import NotionClient, normalize_id, page_database, page_title, page_url, property_value
 from .sources import SourceClient, lookup_result
+from .webpages import WebPageClient, webpage_input_from_notion_page
 
 GENERIC_PERSONAL_MEDIA_TYPES = {"", "activity", "new experience"}
 
@@ -76,10 +77,17 @@ def utc_now() -> str:
 
 
 class CreditProcessor:
-    def __init__(self, notion: NotionClient, sources: SourceClient, dry_run: bool = False):
+    def __init__(
+        self,
+        notion: NotionClient,
+        sources: SourceClient,
+        dry_run: bool = False,
+        webpages: WebPageClient | None = None,
+    ):
         self.notion = notion
         self.sources = sources
         self.dry_run = dry_run
+        self.webpages = webpages
         self._creators: list[dict] | None = None
 
     async def creators(self, refresh: bool = False) -> list[dict]:
@@ -149,13 +157,15 @@ class CreditProcessor:
             if not title:
                 return await self._finish(page, database, "Skipped", "None", notes="No title is available for a credit lookup.", event_id=event_id)
 
+            source_url = text_value(property_value((page.get("properties") or {}).get("Source URL")))
             if database != "Works":
                 work_ids = property_value((page.get("properties") or {}).get(WORK_RELATION_PROPERTY[database])) or []
                 if len(work_ids) > 1:
                     return await self._finish(page, database, "Review", "Notion", notes="Multiple Works are linked; choose one intended Work before inheriting credits.", event_id=event_id)
-                if len(work_ids) == 1:
+                # A production-specific URL is stronger evidence than general Work inheritance.
+                if len(work_ids) == 1 and not source_url:
                     return await self._inherit_work(page, database, work_ids[0], event_id, seen)
-                if database == "Quotes":
+                if database == "Quotes" and not work_ids:
                     return await self._finish(page, database, "Skipped", "None", notes="Quote has no linked Source work; diary and real-world sources remain text.", event_id=event_id)
 
             return await self._lookup_and_apply(page, database, event_id)
@@ -201,10 +211,11 @@ class CreditProcessor:
     async def _lookup_and_apply(self, page: dict, database: str, event_id: str) -> dict:
         properties = page.get("properties") or {}
         title = page_title(page, database)
+        source_url = text_value(property_value(properties.get("Source URL")))
         type_text = text_value(property_value(properties.get(TYPE_PROPERTY.get(database, "")))) if database in TYPE_PROPERTY else ""
         media_type = normalize_media_type(type_text) if type_text else "unknown"
         normalized_type = normalize_title(type_text)
-        if database == "Media & Events log" and normalized_type in GENERIC_PERSONAL_MEDIA_TYPES:
+        if not source_url and database == "Media & Events log" and normalized_type in GENERIC_PERSONAL_MEDIA_TYPES:
             return await self._finish(
                 page, database, "Skipped", "None",
                 notes=(
@@ -213,16 +224,32 @@ class CreditProcessor:
                 ),
                 event_id=event_id,
             )
-        if media_type == "unknown" and database in {"Media & Events log", "Events to attend"}:
+        if not source_url and media_type == "unknown" and database in {"Media & Events log", "Events to attend"}:
             words = set(normalized_type.split())
             if words & NON_CREATIVE_WORDS:
                 return await self._finish(page, database, "Skipped", "None", notes=f"Non-creative activity type: {type_text}.", event_id=event_id)
-        year_constraint = ""
-        if database in YEAR_PROPERTY:
-            year_constraint = text_value(property_value(properties.get(YEAR_PROPERTY[database])))
-        notes = text_value(property_value(properties.get("Notes"))) if database == "Works" else ""
-        effective_media_type = media_type if media_type != "unknown" else infer_type_from_notes(notes)
-        lookup = await self.sources.lookup(title, media_type, year_constraint, notes, type_text)
+        if source_url:
+            if self.webpages is None:
+                return await self._finish(
+                    page, database, "Review", "Webpage",
+                    notes="Source URL is present but the webpage client is not configured.", event_id=event_id,
+                )
+            constraints = webpage_input_from_notion_page(page, database)
+            lookup = await self.webpages.lookup(
+                constraints["title"], constraints["media_type"], constraints["url"],
+                year_constraint=constraints["year_constraint"],
+                event_date=constraints["event_date"],
+                venue=constraints["venue"],
+                channel=constraints["channel"],
+            )
+            effective_media_type = normalize_media_type(constraints["media_type"])
+        else:
+            year_constraint = ""
+            if database in YEAR_PROPERTY:
+                year_constraint = text_value(property_value(properties.get(YEAR_PROPERTY[database])))
+            notes = text_value(property_value(properties.get("Notes"))) if database == "Works" else ""
+            effective_media_type = media_type if media_type != "unknown" else infer_type_from_notes(notes)
+            lookup = await self.sources.lookup(title, media_type, year_constraint, notes, type_text)
         if lookup["status"] == "error":
             return await self._finish(page, database, "Failed", lookup["source"], notes=lookup["notes"], event_id=event_id, confidence="Low")
         if lookup["status"] in {"no_match", "ambiguous"}:

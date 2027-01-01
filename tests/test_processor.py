@@ -46,7 +46,7 @@ def make_page(page_id, database, values):
             properties[name] = relation(value)
         elif name in {"Credit status", "Status", "Database", "Confidence", "Source"}:
             properties[name] = select(value)
-        elif name in {"Credit checked", "Checked at"}:
+        elif name in {"Credit checked", "Checked at", "Date", "Start date", "End date"}:
             properties[name] = date(value)
         else:
             properties[name] = rich(value)
@@ -126,6 +126,16 @@ class FakeSources:
 
     async def lookup(self, *args):
         self.calls.append(args)
+        return self.result
+
+
+class FakeWebpages:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    async def lookup(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
         return self.result
 
 
@@ -226,6 +236,62 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["source"], "Notion")
         self.assertIn(creator["id"], result["creator_ids"])
         self.assertEqual(notion.updates, [])
+
+    async def test_explicit_webpage_url_overrides_work_inheritance(self):
+        work_creator = make_page("22222222-2222-4222-8222-222222222222", "Creators", {"Name": "Work Creator", "External IDs": "Wikidata:Q1"})
+        work = make_page("11111111-1111-4111-8111-111111111111", "Works", {"Title": "Nero", "Credit status": "Linked", "Creators": [work_creator["id"]]})
+        entry = make_page("44444444-4444-4444-8444-444444444444", "Media & Events log", {
+            "Title": "Nero", "Activity type": "Play", "Work": [work["id"]], "Creators": [],
+            "Date": "2026-11-22", "Tags": "Southwark Playhouse, musical",
+            "Source URL": "https://southwarkplayhouse.co.uk/productions/nero/",
+        })
+        notion = FakeNotion([work_creator, work, entry])
+        sources = FakeSources(matched_result("Wrong Source"))
+        lookup = lookup_result(
+            "Southwark Playhouse", "matched", source_url="https://southwarkplayhouse.co.uk/productions/nero/",
+            source_id="nero", matched_title="Nero", matched_year=2026,
+            credits=[{"name": "Steven Sater", "roles": ["Writer"], "external_id": None}],
+            external_ids=["Southwark Playhouse:production:nero"], notes="Production verified.",
+        )
+        webpages = FakeWebpages(lookup)
+        processor = CreditProcessor(notion, sources, dry_run=True, webpages=webpages)
+        result = await processor.process_page(entry["id"], "Media & Events log", "event-webpage-precedence")
+        self.assertEqual(result["status"], "Linked")
+        self.assertEqual(result["source"], "Southwark Playhouse")
+        self.assertNotIn(work_creator["id"], result["creator_ids"])
+        self.assertEqual(sources.calls, [])
+        self.assertEqual(webpages.calls[0][1]["venue"], "Southwark Playhouse")
+        self.assertEqual(webpages.calls[0][1]["year_constraint"], "2026")
+
+    async def test_live_webpage_run_preserves_relations_and_leaves_capped_credit_unresolved(self):
+        existing = make_page("22222222-2222-4222-8222-222222222222", "Creators", {"Name": "Existing Person", "Role(s)": "Actor"})
+        entry = make_page("44444444-4444-4444-8444-444444444444", "Media & Events log", {
+            "Title": "Les Miserables (Radio 4 Drama)", "Activity type": "", "Work": [],
+            "Creators": [existing["id"]], "Date": "2026-12-13", "Summary": "Keep this text",
+            "Source URL": "https://www.bbc.co.uk/programmes/m0034lxc",
+        })
+        notion = FakeNotion([existing, entry])
+        lookup = lookup_result(
+            "BBC Programmes", "matched", source_url="https://www.bbc.co.uk/programmes/m0034lxc",
+            source_id="m0034lxd", matched_title="Les Miserables", matched_year=2026,
+            credits=[
+                {"name": "New Person", "roles": ["Writer"], "external_id": None, "auto_link": True},
+                {"name": "Over Cap", "roles": ["Cast member"], "external_id": None, "auto_link": False, "review_reason": "Credit exceeds the automatic import cap."},
+            ],
+            external_ids=["BBC:programme:m0034lxd"], notes="Broadcast verified.", partial=True,
+        )
+        processor = CreditProcessor(notion, FakeSources(matched_result()), dry_run=False, webpages=FakeWebpages(lookup))
+        result = await processor.process_page(entry["id"], "Media & Events log", "event-webpage-live")
+        self.assertEqual(result["status"], "Review")
+        self.assertIn(existing["id"], result["creator_ids"])
+        self.assertIn("Over Cap", result["notes"])
+        created_creators = [values for database, values in notion.creates if database == "Creators"]
+        self.assertEqual([values["Name"] for values in created_creators], ["New Person"])
+        entry_updates = [values for page_id, database, values in notion.updates if page_id == entry["id"]]
+        self.assertEqual(len(entry_updates), 1)
+        self.assertEqual(set(entry_updates[0]), {"Creators"})
+        self.assertIn(existing["id"], entry_updates[0]["Creators"])
+        self.assertEqual(len(notion.logs), 1)
 
     async def test_unlinked_quote_and_personal_media_are_skipped(self):
         quote = make_page("55555555-5555-4555-8555-555555555555", "Quotes", {"Quote": "A quotation", "Source work": []})

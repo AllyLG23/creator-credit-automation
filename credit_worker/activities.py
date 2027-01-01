@@ -96,8 +96,8 @@ def _public_lookup(result: dict) -> dict:
 async def process_backfill_batch(input: BackfillBatchInput) -> dict:
     if input.database not in TARGET_DATABASES:
         raise ValueError(f"Unsupported backfill database: {input.database}")
-    async with NotionClient() as notion, SourceClient() as sources:
-        processor = CreditProcessor(notion, sources, dry_run=input.dry_run)
+    async with NotionClient() as notion, SourceClient() as sources, WebPageClient() as webpages:
+        processor = CreditProcessor(notion, sources, dry_run=input.dry_run, webpages=webpages)
         payload = await notion.query(input.database, input.limit, input.cursor)
         results = []
         for page in payload.get("results", []):
@@ -122,8 +122,8 @@ async def process_backfill_batch(input: BackfillBatchInput) -> dict:
 async def process_single_page(input: SinglePageInput) -> dict:
     if input.database not in TARGET_DATABASES:
         raise ValueError(f"Unsupported database: {input.database}")
-    async with NotionClient() as notion, SourceClient() as sources:
-        processor = CreditProcessor(notion, sources, dry_run=input.dry_run)
+    async with NotionClient() as notion, SourceClient() as sources, WebPageClient() as webpages:
+        processor = CreditProcessor(notion, sources, dry_run=input.dry_run, webpages=webpages)
         return await processor.process_page(
             input.page_id, input.database, input.event_id
         )
@@ -297,12 +297,12 @@ async def handle_notion_webhook(input: WebhookInput) -> dict:
     if not page_id:
         return {"ok": False, "ignored": True, "error": "No page ID in webhook event."}
 
-    async with NotionClient() as notion, SourceClient() as sources:
+    async with NotionClient() as notion, SourceClient() as sources, WebPageClient() as webpages:
         page = await notion.retrieve(page_id)
         database = page_database(page)
         if database not in TARGET_DATABASES:
             return {"ok": True, "ignored": True, "reason": f"Page parent is not a target database: {database}"}
         event_id = str(body.get("id") or f"notion:{event_type}:{page_id}:{body.get('timestamp') or ''}")
-        processor = CreditProcessor(notion, sources, dry_run=False)
+        processor = CreditProcessor(notion, sources, dry_run=False, webpages=webpages)
         result = await processor.process_page(page_id, database, event_id)
         return {"ok": True, "ignored": False, "event_type": event_type, "result": result}
